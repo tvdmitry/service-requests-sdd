@@ -1,0 +1,14 @@
+# Keep all agent raw/export evidence OUTSIDE the repo.
+agent-sessions.zip
+agent-sessions.tar.gz
+agent-sessions/
+agent-raw/
+.env
+.env.*
+!.env.example
+__pycache__/
+*.pyc
+
+# Keep local copies of the starter package and raw session directory out of Git.
+service-requests-sdd-starter.zip
+service-requests-agent-raw/
