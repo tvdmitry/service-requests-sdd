@@ -1,6 +1,6 @@
-# Технический план — S01-R2 · на независимую проверку
+# Технический план — S01-R3 · на утверждение
 
-В этом плане описана предлагаемая реализация спецификации S01-R2. До утверждения комплекта кандидатом контракт служит входом для независимой проверки. [Спецификация](spec.md) · [Проверки](verification.md) · [Комплект S01-R2](../../START_HERE.md#комплект-s01)
+В этом плане описан контракт для спецификации S01-R3. План входит в комплект на утверждение кандидатом. [Спецификация](spec.md) · [Проверки](verification.md) · [Комплект S01-R3](../../START_HERE.md#комплект-s01)
 
 ## Модули и владение данными
 
@@ -15,6 +15,8 @@
 Java 21, Spring Boot/Security, Flyway, PostgreSQL, React/TypeScript strict и Vite. Для проверок предусмотрены JUnit и Testcontainers, Vitest/Testing Library, Playwright и k6. Сборка SPA включается в образ приложения. Интерфейс и API поставляются с одного origin, при разработке запросы `/api` проксирует Vite. Реальные версии, образы и команды фиксируются T01 в репозитории после воспроизводимой сборки.
 
 ## ADR в редакции S01-R2
+
+Эти архитектурные решения входят в комплект S01-R3.
 
 | ID | Контекст и альтернативы | Выбор, причина и последствия |
 |---|---|---|
@@ -51,9 +53,13 @@ JSON в UTF-8. Роли API: `REQUESTER`, `EXECUTOR`, `SERVICE_MANAGER`, `ORG_MA
 | `GET /api/requests/{id}/history` | `200 Page<Event>` в порядке от ранних к поздним. Пагинация и total по видимым событиям. |
 | `POST /api/requests/{id}/actions/{action}` | Ключ, CSRF, тело по таблице ниже, первый ответ `200 Mutation`. |
 | `POST /api/requests/{id}/comments` | Ключ, CSRF, `{text,visibility:PUBLIC\|INTERNAL}` с правами BR11. Первый ответ `201 Mutation`. Комментарий доступен через историю. |
-| `GET /api/reports/overview` | Только руководитель организации. `200 {asOf,rows:Page<Row>,openTotals:{all,late},cohorts:[Cohort]}`. Параметр `view=OPEN` по умолчанию. `view=LATE_COMPLETED` возвращает `ACCEPTED` и `REFUSED` с `terminalLate=true` по BR17. UI открывает карточку по `Row.id` (R2). |
+| `GET /api/reports/overview` | Только руководитель организации. `200 {asOf,rows:Page<Row>,openTotals:{all,late},cohorts:[Cohort]}`. Параметр `view=OPEN` по умолчанию. `view=LATE_COMPLETED` возвращает `ACCEPTED` и `REFUSED` с `terminalLate=true` по BR17 (R2). `view=COMPLETED` возвращает все `ACCEPTED` и `REFUSED` (R3). UI открывает карточку по `Row.id` из любого режима. |
 
-`Page<T>={items,page,size,total}`. Страница с 0, размер по умолчанию 20, диапазон 1–100. Списки сортируются по `createdAt DESC, id DESC`, история по времени и стабильному внутреннему порядку. Фильтры обычной выдачи: `serviceCode,projectId,status,openLate`; у обычного списка `openLate=true` отбирает открытую просрочку, `false` — открытые без просрочки. Фильтры обзорных строк OPEN те же, с открытыми статусами. Представление LATE_COMPLETED принимает `serviceCode,projectId,status`, где статус `ACCEPTED` либо `REFUSED`, и не принимает `openLate`. Несовместимые фильтры возвращают 422. Показатели `openTotals` — открытые и открытые просроченные по отобранным службе и проекту; в OPEN дополнительно учитывается фильтр статуса. Фильтр `openLate` влияет на `rows`, его результат отражает `rows.total`. В LATE_COMPLETED показатели открытых счётчиков используют только службу/проект; `rows.total` относится к выбранному терминальному срезу. Когорты всегда используют только службу/проект. Смена страницы может увидеть новые данные. Текстовый поиск отсутствует.
+`Page<T>={items,page,size,total}`. Страница с 0, размер по умолчанию 20, диапазон 1–100. Списки сортируются по `createdAt DESC, id DESC`, история по времени и стабильному внутреннему порядку. Следующая страница может отразить новые данные.
+
+Обычная выдача поддерживает `serviceCode,projectId,status,openLate`. В ней `openLate=true` отбирает открытую просрочку, `false` — открытые без просрочки. Фильтры строк OPEN те же, с открытыми статусами. Режимы COMPLETED и LATE_COMPLETED принимают `serviceCode,projectId,status`, где статус `ACCEPTED` либо `REFUSED`. Запрос с несовместимым фильтром, включая `openLate` в любом терминальном режиме, возвращает 422. Текстовый поиск отсутствует.
+
+Показатели `openTotals` считают открытые и открытые просроченные по отобранным службе и проекту. В OPEN дополнительно учитывается фильтр статуса, а `openLate` влияет на `rows` и `rows.total`. В COMPLETED и LATE_COMPLETED параметры режима и исхода влияют на `rows` и `rows.total`. Когорты во всех режимах используют только службу и проект.
 
 - `Row` содержит `id,project,service,status,responsible,createdAt,effectiveDueAt,dueKind,openLate,terminalLate,acceptanceOver24h,nextAction,blockedReason,attention`. `project` и `service` — справочные объекты, `responsible` — имя текущего исполнителя либо службы. `nextAction` — код из BR14 и роль, которая действует; `blockedReason` — код причины или null; `acceptanceOver24h` — общая отметка BR07 для всех, кто читает заявку; `attention` — упорядоченные коды применимых к читателю сигналов и время наступления каждого. Авторизованные команды `availableActions` входят в `Detail`, терминальному исходу и режиму чтения соответствует пустой список.
 - `Detail` включает `Row`, серверный `asOf`, `description,details,version,requestedDueAt,initialPromisedDueAt,currentDueAt,result,proposal,terminalAt,refusalReason,contacts,durations,availableActions`. `result` — ревизия на приёмке или принятая ревизия `{id,text,submittedAt}`; в остальных случаях null. Все ревизии читаются из видимой истории. `proposal` — последнее предложение или null, с `id,status,proposedDueAt,reason,proposedAt`. Контакты и длительности проектируются по BR13/BR19, остальные поля без значения — null. `durations` для авторизованных служебных и управленческой ролей — значения `calendarMs,clarificationMs,calendarWithoutClarificationMs`.
