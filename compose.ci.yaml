@@ -1,0 +1,13 @@
+services:
+  app:
+    build:
+      cache_from: ["type=local,src=${COMPOSE_BUILD_CACHE}/app"]
+      cache_to: ["type=local,dest=${COMPOSE_BUILD_CACHE}/app,mode=max"]
+  frontend-check:
+    build:
+      cache_from: ["type=local,src=${COMPOSE_BUILD_CACHE}/frontend"]
+      cache_to: ["type=local,dest=${COMPOSE_BUILD_CACHE}/frontend,mode=max"]
+  backend-integration:
+    build:
+      cache_from: ["type=local,src=${COMPOSE_BUILD_CACHE}/backend"]
+      cache_to: ["type=local,dest=${COMPOSE_BUILD_CACHE}/backend,mode=max"]

@@ -12,3 +12,12 @@ __pycache__/
 # Keep local copies of the starter package and raw session directory out of Git.
 service-requests-sdd-starter.zip
 service-requests-agent-raw/
+
+# Application build outputs and test reports
+/backend/target/
+/frontend/node_modules/
+/frontend/dist/
+/frontend/coverage/
+/frontend/playwright-report/
+/frontend/test-results/
+/frontend/.npm-cache/

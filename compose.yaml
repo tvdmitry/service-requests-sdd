@@ -1,0 +1,39 @@
+name: service-requests
+
+services:
+  db:
+    image: postgres:17.9-alpine@sha256:c7526c0f6c3f30260a563d7bcf8ad778effac59a44f8ffa86678c35418338609
+    environment:
+      POSTGRES_DB: service_requests
+      POSTGRES_USER: service_requests
+      POSTGRES_PASSWORD: ${DEMO_DB_PASSWORD:-local-demo-only}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  app:
+    build:
+      context: .
+      target: app
+    environment:
+      SPRING_PROFILES_ACTIVE: demo
+      SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/service_requests
+      SPRING_DATASOURCE_USERNAME: service_requests
+      SPRING_DATASOURCE_PASSWORD: ${DEMO_DB_PASSWORD:-local-demo-only}
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${APP_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--max-time", "4", "http://127.0.0.1:8080/actuator/health/readiness"]
+      interval: 3s
+      timeout: 5s
+      start_period: 30s
+      retries: 30
+
+volumes:
+  postgres-data:

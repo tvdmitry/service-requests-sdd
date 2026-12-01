@@ -1,0 +1,50 @@
+services:
+  app:
+    ports: !override
+      - "127.0.0.1::8080"
+
+  frontend-check:
+    profiles: [checks]
+    build:
+      context: .
+      target: frontend-check
+    environment:
+      CI: "true"
+
+  backend-check:
+    profiles: [checks]
+    build:
+      context: .
+      target: backend-check
+
+  backend-integration:
+    profiles: [checks]
+    extends:
+      service: backend-check
+    command: ["mvn", "-B", "-ntp", "spotless:check", "verify"]
+    environment:
+      TESTCONTAINERS_HOST_OVERRIDE: host.docker.internal
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+
+  e2e:
+    profiles: [checks]
+    build:
+      context: .
+      target: e2e
+    environment:
+      APP_URL: http://app:8080
+      CI: "true"
+    init: true
+    shm_size: 256mb
+
+  k6:
+    profiles: [checks]
+    image: grafana/k6:1.6.1@sha256:a5ad6bc089a08d77c3ec49f3db8c6fa7a148e4073efcac44c675dbaf3568d8e1
+    environment:
+      APP_URL: http://app:8080
+    volumes:
+      - ./tools/k6:/scripts:ro
+    command: ["run", "/scripts/foundation.js"]
