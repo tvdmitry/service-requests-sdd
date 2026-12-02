@@ -301,6 +301,49 @@ class RequestCreationIT {
   }
 
   @Test
+  void t03TransportAddressEqualityDoesNotChangeTheCreateFingerprint() {
+    var author = signIn("requester");
+    var key = UUID.randomUUID();
+    var before = createRecordCounts();
+    var input = transport("Проверка регистра адресов", 1);
+    var details = new LinkedHashMap<String, Object>();
+    details.put("tripAt", DUE);
+    details.put("passengerCount", 1);
+    input.put("details", details);
+
+    for (var pair :
+        List.of(
+            List.of("\u00a0ΟΣ ", "Οσ"),
+            List.of("Οσ", "Ος"),
+            List.of("I", "ı"),
+            List.of("İ", "i"),
+            List.of("ß", "ẞ"),
+            List.of("𐐀".repeat(200), "𐐨".repeat(200)))) {
+      details.put("pickup", pair.get(0));
+      details.put("destination", pair.get(1));
+      assertFieldError(create(author, key, input), "details.destination");
+      assertThat(createRecordCounts()).isEqualTo(before);
+    }
+
+    details.put("pickup", " İ ");
+    details.put("destination", " i\u0307 ");
+    var created = create(author, key, input);
+    assertThat(created.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+    assertThat(body(created).at("/request/details/pickup").asText()).isEqualTo("İ");
+    assertThat(body(created).at("/request/details/destination").asText()).isEqualTo("i\u0307");
+
+    var replay = create(author, key, input);
+    assertThat(replay.getStatusCode()).isEqualTo(HttpStatus.OK);
+    assertThat(body(replay).path("requestId")).isEqualTo(body(created).path("requestId"));
+    assertThat(body(replay).path("eventId")).isEqualTo(body(created).path("eventId"));
+    assertThat(body(replay).path("replayed").asBoolean()).isTrue();
+
+    details.put("pickup", "i");
+    assertError(create(author, key, input), HttpStatus.CONFLICT, "IDEMPOTENCY_CONFLICT");
+    assertThat(createRecordCounts()).isEqualTo(before.stream().map(count -> count + 1).toList());
+  }
+
+  @Test
   void rejectsNonUtf8RequestsBeforeWritingAndAcceptsUtf8WithTheSameKey() throws Exception {
     var author = signIn("requester");
     var key = UUID.randomUUID();

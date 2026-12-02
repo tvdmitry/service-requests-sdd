@@ -4,6 +4,7 @@ import {
   type IssueType,
   type RequestInput,
 } from "../../shared/api/requests";
+import { addressesEqualIgnoringCase } from "./addressComparison";
 
 export const issueTypes: Record<IssueType, string> = {
   HARDWARE: "Оборудование",
@@ -133,7 +134,11 @@ export function validateForm(
   if (serviceCode === "TRANSPORT") {
     const pickup = text("details.pickup", 200);
     const destination = text("details.destination", 200);
-    if (pickup && pickup.toLowerCase() === destination.toLowerCase()) {
+    if (
+      !errors["details.pickup"] &&
+      !errors["details.destination"] &&
+      addressesEqualIgnoringCase(pickup, destination)
+    ) {
       errors["details.destination"] =
         "Адреса отправления и назначения должны различаться.";
     }

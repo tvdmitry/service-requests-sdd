@@ -99,6 +99,48 @@ test("creates an IT request and reopens it from the requester list", async ({
   ).toBeVisible();
 });
 
+test("rejects equivalent transport addresses before sending the request", async ({
+  page,
+}) => {
+  const description = `Проверка адресов ${randomUUID()}`;
+  let submissions = 0;
+  page.on("request", (request) => {
+    if (
+      new URL(request.url()).pathname === "/api/requests" &&
+      request.method() === "POST"
+    ) {
+      submissions++;
+    }
+  });
+  await page.goto("/");
+  await signIn(page, "requester");
+  await fillTransportForm(page, description);
+  const pickup = page.getByLabel("Откуда", { exact: true });
+  const destination = page.getByLabel("Куда", { exact: true });
+  const submit = page.getByRole("button", { name: "Отправить заявку" });
+  await pickup.fill("\u00a0ΟΣ ");
+  await destination.fill("Οσ");
+  await submit.click();
+  await expect(destination).toBeFocused();
+  await expect(destination).toHaveAttribute("aria-invalid", "true");
+  await expect(
+    page.getByText("Адреса отправления и назначения должны различаться."),
+  ).toBeVisible();
+  expect(submissions).toBe(0);
+
+  await destination.fill("\u00a0ΟΔ ");
+  const created = page.waitForResponse(isCreateResponse);
+  await submit.click();
+  const response = await created;
+  expect(response.status()).toBe(201);
+  expect(response.request().postDataJSON().details).toMatchObject({
+    pickup: "ΟΣ",
+    destination: "ΟΔ",
+  });
+  await expect(page.getByText(description, { exact: true })).toBeVisible();
+  expect(submissions).toBe(1);
+});
+
 test("restores transport intent after a lost response and isolates it by account", async ({
   page,
 }) => {
