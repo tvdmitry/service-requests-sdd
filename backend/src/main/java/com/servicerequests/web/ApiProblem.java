@@ -54,6 +54,16 @@ public final class ApiProblem extends RuntimeException {
         null);
   }
 
+  public static ApiProblem staleProposal() {
+    return new ApiProblem(
+        HttpStatus.CONFLICT, "STALE_TARGET", "Выбранное предложение срока уже не актуально.", null);
+  }
+
+  public static ApiProblem proposalExpired() {
+    return new ApiProblem(
+        HttpStatus.CONFLICT, "PROPOSAL_EXPIRED", "Предложение срока истекло.", null);
+  }
+
   public static ApiProblem validation(Map<String, String> fields) {
     return new ApiProblem(
         HttpStatus.UNPROCESSABLE_ENTITY,

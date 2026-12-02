@@ -98,6 +98,10 @@ class SecurityConfiguration {
                         "/api/requests/{id}/actions/accept",
                         "/api/requests/{id}/actions/return",
                         "/api/requests/{id}/actions/refuse",
+                        "/api/requests/{id}/actions/confirm_requested_due",
+                        "/api/requests/{id}/actions/propose_due",
+                        "/api/requests/{id}/actions/approve_due",
+                        "/api/requests/{id}/actions/reject_due",
                         "/api/requests/{id}/comments")
                     .authenticated()
                     .requestMatchers(

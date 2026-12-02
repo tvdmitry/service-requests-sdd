@@ -46,6 +46,13 @@ final class RequestViews {
   record Outcome(
       Instant at, Instant effectiveDueAt, String dueKind, boolean late, String refusalReason) {}
 
+  record Proposal(
+      UUID id,
+      RequestDeadline.Status status,
+      String proposedDueAt,
+      String reason,
+      String proposedAt) {}
+
   record Row(
       UUID id,
       Project project,
@@ -72,7 +79,7 @@ final class RequestViews {
       String initialPromisedDueAt,
       String currentDueAt,
       Revision result,
-      JsonNode proposal,
+      Proposal proposal,
       String terminalAt,
       String refusalReason,
       Contacts contacts,
@@ -93,6 +100,9 @@ final class RequestViews {
       int version,
       Instant createdAt,
       Instant requestedDueAt,
+      Instant initialPromisedDueAt,
+      Instant currentDueAt,
+      RequestDeadline.Proposal proposal,
       Contact author,
       Contact department,
       UUID assigneeId,
@@ -102,8 +112,18 @@ final class RequestViews {
       Instant clarificationStartedAt,
       Instant returnedAt,
       Outcome outcome) {
+    Instant effectiveDueAt() {
+      if (outcome != null) return outcome.effectiveDueAt();
+      return currentDueAt == null ? requestedDueAt : currentDueAt;
+    }
+
+    String dueKind() {
+      if (outcome != null) return outcome.dueKind();
+      return currentDueAt == null ? "REQUESTED" : "PROMISED";
+    }
+
     Row row(Account viewer, Instant asOf) {
-      Instant effectiveDueAt = outcome == null ? requestedDueAt : outcome.effectiveDueAt();
+      Instant effectiveDueAt = effectiveDueAt();
       boolean late = outcome == null && asOf.isAfter(effectiveDueAt);
       boolean acceptanceOver24h =
           "WAITING_ACCEPTANCE".equals(status) && result.needsAttention(asOf);
@@ -142,6 +162,15 @@ final class RequestViews {
           if (outcome == null) throw new IllegalStateException("Unknown request state " + status);
         }
       }
+      if (proposal != null && RequestDeadline.allowedState(status)) {
+        var proposalStatus = proposal.statusAt(asOf);
+        if (role == Role.REQUESTER && proposalStatus == RequestDeadline.Status.PENDING) {
+          attention.add(attention("REVIEW_DUE_PROPOSAL", proposal.proposedAt()));
+        } else if (proposalStatus == RequestDeadline.Status.EXPIRED
+            && !proposal.requestedConfirmedAfterExpiry()) {
+          attention.add(attention("PROPOSAL_EXPIRED", proposal.dueAt()));
+        }
+      }
       if (late) {
         attention.add(attention("OPEN_LATE", effectiveDueAt.plusMillis(1)));
       }
@@ -153,7 +182,7 @@ final class RequestViews {
           assigneeId == null ? department.displayName() : assignee.displayName(),
           CreateRequest.timestamp(createdAt),
           CreateRequest.timestamp(effectiveDueAt),
-          outcome == null ? "REQUESTED" : outcome.dueKind(),
+          dueKind(),
           late,
           outcome == null ? null : outcome.late(),
           acceptanceOver24h,
@@ -183,6 +212,11 @@ final class RequestViews {
           available.add(transition.code);
         }
       }
+      for (var action : RequestDeadline.Action.values()) {
+        if (action.role == viewer.role() && action.available(this, asOf)) {
+          available.add(action.code);
+        }
+      }
       if (outcome == null && RequestComment.canWrite(viewer.role())) available.add("comment");
       return new Detail(
           row(viewer, asOf),
@@ -191,10 +225,10 @@ final class RequestViews {
           details,
           version,
           CreateRequest.timestamp(requestedDueAt),
-          null,
-          null,
+          initialPromisedDueAt == null ? null : CreateRequest.timestamp(initialPromisedDueAt),
+          currentDueAt == null ? null : CreateRequest.timestamp(currentDueAt),
           result,
-          null,
+          proposal == null ? null : proposal.detail(asOf),
           outcome == null ? null : CreateRequest.timestamp(outcome.at()),
           outcome == null ? null : outcome.refusalReason(),
           new Contacts(author, assignee, department),

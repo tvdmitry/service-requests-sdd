@@ -91,7 +91,8 @@ def request_snapshot(compose):
             "count(*) FILTER (WHERE i.operation = 'reassign') || ':' || "
             "count(*) FILTER (WHERE i.operation = 'accept') || ':' || "
             "count(*) FILTER (WHERE i.operation = 'refuse') || ':' || "
-            "count(*) FILTER (WHERE i.operation = 'comment') || ':' || md5(string_agg("
+            "count(*) FILTER (WHERE i.operation = 'comment') || ':' || "
+            "count(*) FILTER (WHERE i.operation = 'approve_due') || ':' || md5(string_agg("
             "(to_jsonb(r) || jsonb_build_object('event', to_jsonb(e), 'intent', to_jsonb(i)))::text,"
             "'|' ORDER BY r.id, e.id)) "
             "FROM service_requests.requests r "
@@ -102,15 +103,17 @@ def request_snapshot(compose):
             "SELECT md5(string_agg(to_jsonb(v)::text, '|' ORDER BY v.id)) "
             "FROM service_requests.result_revisions v; "
             "SELECT md5(string_agg(to_jsonb(c)::text, '|' ORDER BY c.id)) "
-            "FROM service_requests.comments c",
+            "FROM service_requests.comments c; "
+            "SELECT md5(string_agg(to_jsonb(d)::text, '|' ORDER BY d.id)) "
+            "FROM service_requests.deadline_proposals d",
         ],
         capture=True,
     )
     lines = snapshot.splitlines()
-    if len(lines) != 4 or not all(lines):
+    if len(lines) != 5 or not all(lines):
         raise RuntimeError("The workflow did not persist request and audit records")
     counts, _, _ = lines[0].rpartition(":")
-    created, assigned, reassigned, accepted, refused, comments = map(int, counts.split(":"))
+    created, assigned, reassigned, accepted, refused, comments, approvals = map(int, counts.split(":"))
     if created < 2:
         raise RuntimeError("Creation and assignment flows did not persist their data")
     if assigned < 1 or reassigned < 1:
@@ -119,6 +122,8 @@ def request_snapshot(compose):
         raise RuntimeError("Acceptance did not persist its data")
     if refused < 1 or comments < 2:
         raise RuntimeError("Refusal or discussion did not persist its data")
+    if approvals < 1:
+        raise RuntimeError("Deadline agreement did not persist its data")
     return snapshot
 
 
@@ -198,6 +203,55 @@ def verify_action_replay(compose, expected, username, action, field, submitted_v
     return replay["request"]
 
 
+def deadline_before_restart(compose):
+    stored = run(
+        [
+            *compose, "exec", "-T", "db", "psql", "-XAt", "-v", "ON_ERROR_STOP=1",
+            "-U", "service_requests", "-d", "service_requests", "-c",
+            "SELECT r.id, r.version, a.key, a.event_id, i.key, i.event_id, p.id, "
+            "e.details ->> 'previousDueAt', e.details ->> 'newDueAt', "
+            "encode(convert_to(p.reason, 'UTF8'), 'hex') "
+            "FROM service_requests.deadline_proposals p "
+            "JOIN service_requests.requests r ON r.id = p.request_id "
+            "JOIN service_requests.idempotency_records i ON i.request_id = r.id "
+            "AND i.entity_id = p.id AND i.operation = 'propose_due' "
+            "JOIN service_requests.request_events e ON e.request_id = r.id "
+            "AND e.proposal_id = p.id AND e.type = 'DUE_APPROVED' "
+            "JOIN service_requests.idempotency_records a ON a.event_id = e.id "
+            "JOIN service_requests.services s ON s.id = r.service_id "
+            "WHERE r.status = 'ACCEPTED' AND s.code = 'TRANSPORT' ORDER BY e.sequence_no LIMIT 1",
+        ],
+        capture=True,
+    )
+    fields = stored.split("|")
+    if len(fields) != 10:
+        raise RuntimeError("No demo transport agreement for the restart check")
+    return fields
+
+
+def verify_deadline_replay(compose, stored):
+    request_id, version, approve_key, approve_event, propose_key, propose_event, proposal, first, due, reason = stored
+    approved = verify_action_replay(
+        compose, (request_id, approve_key, approve_event, proposal, version),
+        "requester", "approve_due", "proposalId", 3,
+    )
+    proposed = verify_replay(
+        compose, request_id, propose_key, propose_event, version, "manager.transport", "actions/propose_due",
+        {"expectedVersion": 2, "proposedDueAt": due, "reason": bytes.fromhex(reason).decode("utf-8")},
+    )
+    if (
+        proposed.get("entityId") != proposal
+        or proposed["request"].get("proposal", {}).get("status") != "APPROVED"
+        or approved.get("requestedDueAt") != first
+        or approved.get("initialPromisedDueAt") != first
+        or approved.get("currentDueAt") != due
+        or approved.get("effectiveDueAt") != due
+        or approved.get("dueKind") != "PROMISED"
+        or approved.get("status") != "ACCEPTED"
+    ):
+        raise RuntimeError("The agreed deadline or original proposal changed after restart")
+
+
 def verify_discussion_replay(compose, stored):
     request_id, version, refusal_key, refusal_event, reason_hex, comment_key, comment_event, comment_id, text_hex = stored
     reason = bytes.fromhex(reason_hex).decode("utf-8")
@@ -265,6 +319,7 @@ def smoke(compose):
     assignment = assignment_before_restart(compose)
     acceptance = acceptance_before_restart(compose)
     discussion = discussion_before_restart(compose)
+    deadline = deadline_before_restart(compose)
     run([*compose, "stop", "db"])
     verify_health(compose, "liveness", "200", "UP")
     verify_health(compose, "readiness", "503", "DOWN")
@@ -280,6 +335,7 @@ def smoke(compose):
     if accepted.get("status") != "ACCEPTED" or (accepted.get("result") or {}).get("id") != acceptance[3]:
         raise RuntimeError("The accepted result changed after restart")
     verify_discussion_replay(compose, discussion)
+    verify_deadline_replay(compose, deadline)
     if request_snapshot(compose) != requests_before:
         raise RuntimeError("Request, audit or idempotency records changed after restart")
     print("Smoke passed: SPA, readiness, Flyway, durable workflow records and mutation replay", flush=True)

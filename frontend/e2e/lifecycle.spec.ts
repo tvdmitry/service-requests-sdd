@@ -19,7 +19,11 @@ async function loginApi(api: APIRequestContext, username: string) {
   expect(login.ok()).toBe(true);
 }
 
-async function createRequest(api: APIRequestContext, transport = false) {
+async function createRequest(
+  api: APIRequestContext,
+  transport = false,
+  dueOffsetMs = 86_400_000,
+) {
   await loginApi(api, "requester");
   const csrf = await (await api.get("/api/auth/csrf")).json();
   const created = await api.post("/api/requests", {
@@ -30,7 +34,7 @@ async function createRequest(api: APIRequestContext, transport = false) {
       description:
         (transport ? "Поездка на выставку " : "Доступ к стенду ") +
         randomUUID(),
-      requestedDueAt: new Date(Date.now() + 86_400_000).toISOString(),
+      requestedDueAt: new Date(Date.now() + dueOffsetMs).toISOString(),
       details: transport
         ? {
             pickup: "Офис",
@@ -63,6 +67,171 @@ async function switchTo(page: Page, username: string) {
 function button(page: Page, name: string) {
   return page.getByRole("button", { name, exact: true });
 }
+
+test("agrees a transport deadline and replays the original proposal after reload", async ({
+  page,
+  request,
+}) => {
+  const id = await createRequest(request, true);
+  await page.goto("/requests/" + id);
+  await signIn(page, "manager.transport");
+  await button(page, "Подтвердить запрошенный срок").click();
+  await expect(
+    page.getByText("Первый подтверждённый срок", { exact: true }),
+  ).toBeVisible();
+  const history = page.getByRole("region", { name: "История заявки" });
+  const endpoint = "**/api/requests/" + id + "/actions/propose_due";
+  const offered = new Date(Date.now() + 3 * 86_400_000);
+  const local = await page.evaluate((utc) => {
+    const date = new Date(utc);
+    return new Date(date.getTime() - date.getTimezoneOffset() * 60_000)
+      .toISOString()
+      .slice(0, 16);
+  }, offered.toISOString());
+  const expectedUtc = await page.evaluate(
+    (value) => new Date(value).toISOString(),
+    local,
+  );
+  let committed:
+    | { key: string | undefined; eventId: string; entityId: string }
+    | undefined;
+  await page.route(
+    endpoint,
+    async (route) => {
+      const response = await route.fetch();
+      expect(response.ok()).toBe(true);
+      const data = await response.json();
+      committed = {
+        key: route.request().headers()["idempotency-key"],
+        eventId: data.eventId,
+        entityId: data.entityId,
+      };
+      expect(committed.key).toBeTruthy();
+      expect(route.request().postDataJSON().proposedDueAt).toBe(expectedUtc);
+      await route.abort();
+    },
+    { times: 1 },
+  );
+  await page.getByLabel("Предлагаемый срок").fill(local);
+  await page
+    .getByLabel("Причина предложения")
+    .fill("Транспорт будет доступен позже.");
+  await button(page, "Предложить срок").click();
+  await expect(page.getByRole("alert")).toContainText(
+    "Результат отправки неизвестен",
+  );
+  await page.reload();
+  await expect(page.getByLabel("Предлагаемый срок")).toHaveValue(local);
+  const replay = page.waitForResponse((response) =>
+    response.url().endsWith("/actions/propose_due"),
+  );
+  await button(page, "Повторить отправку").click();
+  const replayed = await replay;
+  expect(committed).toBeDefined();
+  expect(replayed.request().headers()["idempotency-key"]).toBe(committed?.key);
+  expect(await replayed.json()).toMatchObject({
+    replayed: true,
+    eventId: committed?.eventId,
+    entityId: committed?.entityId,
+  });
+  await expect(
+    history.getByText("Предложен новый срок", { exact: true }),
+  ).toHaveCount(1);
+  await expect(button(page, "Предложить срок")).toHaveCount(0);
+  await expect(button(page, "Согласовать срок")).toHaveCount(0);
+  await expect(
+    page
+      .locator("dt")
+      .filter({ hasText: "Согласованный срок" })
+      .locator("+ dd time"),
+  ).not.toHaveAttribute("datetime", expectedUtc);
+
+  await switchTo(page, "requester");
+  await expect(button(page, "Отклонить срок")).toBeVisible();
+  await button(page, "Согласовать срок").click();
+  await expect(
+    history.getByText("Новый срок согласован", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    page
+      .locator("dt")
+      .filter({ hasText: "Согласованный срок" })
+      .locator("+ dd time"),
+  ).toHaveAttribute("datetime", expectedUtc);
+  await expect(
+    page
+      .locator("dt")
+      .filter({ hasText: "Первый подтверждённый срок" })
+      .locator("+ dd time"),
+  ).not.toHaveAttribute("datetime", expectedUtc);
+  await expect(button(page, "Отклонить срок")).toHaveCount(0);
+
+  await switchTo(page, "manager.transport");
+  await page
+    .getByLabel("Исполнитель", { exact: true })
+    .selectOption("00000000-0000-4000-8000-000000000004");
+  await button(page, "Назначить исполнителя").click();
+  await page.getByLabel("Текст результата").fill("Транспорт подтверждён.");
+  await button(page, "Передать результат").click();
+  await expect(
+    page.getByText("Ожидается приёмка", { exact: true }),
+  ).toBeVisible();
+  await expect(button(page, "Предложить срок")).toHaveCount(0);
+  await switchTo(page, "requester");
+  await button(page, "Принять результат").click();
+  await expect(
+    history.getByText("Результат принят", { exact: true }),
+  ).toBeVisible();
+});
+
+test("shows the author that late transport refusal closed a pending deadline proposal", async ({
+  page,
+  request,
+}) => {
+  const id = await createRequest(request, true, 8_000);
+  await page.goto("/requests/" + id);
+  await signIn(page, "manager.transport");
+  const date = await page.evaluate(() => {
+    const due = new Date(Date.now() + 3 * 86_400_000);
+    return new Date(due.getTime() - due.getTimezoneOffset() * 60_000)
+      .toISOString()
+      .slice(0, 16);
+  });
+  await page.getByLabel("Предлагаемый срок").fill(date);
+  await page
+    .getByLabel("Причина предложения")
+    .fill("Требуется дополнительная проверка.");
+  await button(page, "Предложить срок").click();
+  const history = page.getByRole("region", { name: "История заявки" });
+  await expect(
+    history.getByText("Предложен новый срок", { exact: true }),
+  ).toBeVisible();
+  await expect
+    .poll(
+      async () =>
+        (await (await request.get("/api/requests/" + id)).json()).openLate,
+      {
+        timeout: 15_000,
+      },
+    )
+    .toBe(true);
+  await page.getByLabel("Причина отказа").fill("Среда снята с эксплуатации.");
+  await button(page, "Отказать").click();
+  await expect(
+    history.getByText("Предложение закрыто", { exact: false }),
+  ).toBeVisible();
+  await expect(
+    history.getByText("С опозданием", { exact: false }),
+  ).toBeVisible();
+  await switchTo(page, "requester");
+  await expect(
+    history.getByText("Предложение закрыто", { exact: false }),
+  ).toBeVisible();
+  await expect(button(page, "Согласовать срок")).toHaveCount(0);
+  await expect(
+    page.getByText("Запрошенный срок", { exact: true }),
+  ).toBeVisible();
+});
 
 test("keeps discussion scoped when the service refuses during clarification", async ({
   page,

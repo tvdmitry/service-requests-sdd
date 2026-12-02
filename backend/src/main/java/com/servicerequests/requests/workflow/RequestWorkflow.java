@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.SerializationFeature;
 import com.servicerequests.auth.access.Account;
 import com.servicerequests.auth.access.Accounts;
 import com.servicerequests.catalog.AssigneeCatalog;
+import com.servicerequests.requests.workflow.RequestDeadline.Status;
 import com.servicerequests.web.ApiProblem;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -168,6 +169,7 @@ class RequestWorkflow {
     audit.put("newStatus", action.to);
     UUID clarificationId = null;
     UUID resultId = input.resultId();
+    UUID closedProposalId = null;
     RequestViews.Outcome outcome = null;
     switch (action) {
       case ASK -> {
@@ -177,6 +179,7 @@ class RequestWorkflow {
       case ANSWER ->
           clarificationId = store.closeClarification(requestId, currentActor.id(), null, asOf);
       case SUBMIT_RESULT -> {
+        closedProposalId = closePendingProposal(request, asOf, currentActor.id(), audit);
         resultId = entityId;
         audit.put(
             "revisionNumber",
@@ -184,12 +187,15 @@ class RequestWorkflow {
       }
       case ACCEPT, REFUSE -> {
         boolean refused = action == RequestTransition.Action.REFUSE;
-        var due = request.requestedDueAt();
+        var due = request.effectiveDueAt();
         outcome =
             new RequestViews.Outcome(
-                asOf, due, "REQUESTED", asOf.isAfter(due), refused ? input.message() : null);
-        if (refused && "WAITING_CLARIFICATION".equals(request.status())) {
-          clarificationId = store.closeClarification(requestId, null, currentActor.id(), asOf);
+                asOf, due, request.dueKind(), asOf.isAfter(due), refused ? input.message() : null);
+        if (refused) {
+          if ("WAITING_CLARIFICATION".equals(request.status())) {
+            clarificationId = store.closeClarification(requestId, null, currentActor.id(), asOf);
+          }
+          closedProposalId = closePendingProposal(request, asOf, currentActor.id(), audit);
         }
         audit.put("effectiveDueAt", CreateRequest.timestamp(outcome.effectiveDueAt()));
         audit.put("dueKind", outcome.dueKind());
@@ -211,9 +217,116 @@ class RequestWorkflow {
         asOf,
         serialize(audit),
         correlationId,
-        clarificationId,
-        resultId);
+        new RequestStore.EventLinks(clarificationId, resultId, null, null, closedProposalId));
     return mutation(receipt, currentActor, store.detail(currentActor, requestId), asOf, false);
+  }
+
+  @Transactional(isolation = Isolation.READ_COMMITTED)
+  public RequestViews.Mutation deadline(
+      Account actor,
+      UUID requestId,
+      RequestDeadline.Action action,
+      UUID key,
+      RequestDeadline input,
+      UUID correlationId) {
+    UUID entityId = action == RequestDeadline.Action.PROPOSE_DUE ? UUID.randomUUID() : null;
+    var receipt =
+        new RequestStore.Receipt(
+            requestId,
+            UUID.randomUUID(),
+            fingerprint(serialize(input.canonical(requestId))),
+            entityId);
+    if (!store.reserve(actor, action.code, key, receipt)) {
+      return replay(actor, action.code, key, receipt);
+    }
+
+    store.lock(actor, requestId);
+    var currentActor = current(actor);
+    var request = store.detail(currentActor, requestId);
+    if (action.role != currentActor.role()) throw new AccessDeniedException("Action forbidden");
+    var asOf = now();
+    if (request.version() != input.expectedVersion()) throw ApiProblem.staleVersion();
+    if (!RequestDeadline.allowedState(request.status())) throw ApiProblem.notAllowedState();
+    var proposal = request.proposal();
+    if (action.isDecision()) {
+      if (proposal == null || !proposal.id().equals(input.proposalId())) {
+        throw ApiProblem.staleProposal();
+      }
+      if (proposal.statusAt(asOf) == Status.EXPIRED) throw ApiProblem.proposalExpired();
+      if (proposal.status() != Status.PENDING) throw ApiProblem.staleProposal();
+    } else if (!action.available(request, asOf)) {
+      throw ApiProblem.notAllowedState();
+    }
+
+    var audit = new LinkedHashMap<String, Object>();
+    var previousDue = request.effectiveDueAt();
+    audit.put("previousDueAt", CreateRequest.timestamp(previousDue));
+    audit.put("previousDueKind", request.dueKind());
+    UUID proposalId = null;
+    UUID closedProposalId = null;
+    Instant agreedDue = null;
+    switch (action) {
+      case CONFIRM_REQUESTED_DUE -> {
+        closedProposalId = closePendingProposal(request, asOf, currentActor.id(), audit);
+        agreedDue = request.requestedDueAt();
+      }
+      case PROPOSE_DUE -> {
+        var offered = input.proposedDueAt();
+        if (!offered.isAfter(asOf) || offered.equals(previousDue)) {
+          throw ApiProblem.validation(
+              "proposedDueAt", "Укажите будущий срок, отличный от действующего.");
+        }
+        closedProposalId = closePendingProposal(request, asOf, currentActor.id(), audit);
+        proposalId = entityId;
+        store.proposeDue(requestId, proposalId, currentActor.id(), asOf, input);
+        audit.put("proposedDueAt", CreateRequest.timestamp(offered));
+        audit.put("reason", input.reason());
+      }
+      case APPROVE_DUE, REJECT_DUE -> {
+        proposalId = proposal.id();
+        boolean approved = action == RequestDeadline.Action.APPROVE_DUE;
+        store.closeProposal(
+            proposalId, approved ? Status.APPROVED : Status.REJECTED, currentActor.id(), asOf);
+        audit.put("reason", proposal.reason());
+        audit.put("proposedById", proposal.proposedBy());
+        audit.put("proposedByName", proposal.proposedByName());
+        audit.put("proposedDueAt", CreateRequest.timestamp(proposal.dueAt()));
+        if (approved) {
+          agreedDue = proposal.dueAt();
+          if (asOf.isAfter(previousDue)) {
+            audit.put("overdueFrom", CreateRequest.timestamp(previousDue));
+            audit.put("overdueUntil", CreateRequest.timestamp(asOf));
+          }
+        }
+      }
+    }
+    if (agreedDue != null) audit.put("newDueAt", CreateRequest.timestamp(agreedDue));
+    if (proposalId != null) audit.put("proposalId", proposalId);
+    store.updateDue(requestId, agreedDue);
+    store.event(
+        currentActor,
+        receipt,
+        action.eventType,
+        asOf,
+        serialize(audit),
+        correlationId,
+        new RequestStore.EventLinks(null, null, null, proposalId, closedProposalId));
+    return mutation(receipt, currentActor, store.detail(currentActor, requestId), asOf, false);
+  }
+
+  // Deadline commands reach this only after checking that no active proposal blocks the action.
+  private UUID closePendingProposal(
+      RequestViews.Snapshot request, Instant now, UUID actor, Map<String, Object> audit) {
+    var proposal = request.proposal();
+    if (proposal == null || proposal.status() != Status.PENDING) return null;
+    boolean expired = proposal.statusAt(now) == Status.EXPIRED;
+    var status = expired ? Status.EXPIRED : Status.SUPERSEDED;
+    var closedAt = expired ? proposal.dueAt() : now;
+    store.closeProposal(proposal.id(), status, expired ? null : actor, closedAt);
+    audit.put("closedProposalId", proposal.id());
+    audit.put("closedProposalStatus", status);
+    audit.put("closedProposalAt", CreateRequest.timestamp(closedAt));
+    return proposal.id();
   }
 
   @Transactional(isolation = Isolation.READ_COMMITTED)

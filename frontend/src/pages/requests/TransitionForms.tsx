@@ -10,10 +10,12 @@ import {
   type RequestCommand,
 } from "../../shared/api/requests";
 import { sessionApi } from "../../shared/api/session";
+import { localDate, parseLocalDate } from "./requestForm";
 import { useRequestSession } from "./useRequestResource";
 
 type Intent = { key: string; command: RequestCommand };
 type ActionLabel = { button: string; field?: string };
+type Field = "text" | "reason" | "proposedDueAt";
 
 const labels: Record<RequestAction, ActionLabel> = {
   ask: { button: "Запросить уточнение", field: "Вопрос" },
@@ -22,6 +24,10 @@ const labels: Record<RequestAction, ActionLabel> = {
   accept: { button: "Принять результат" },
   return: { button: "Вернуть на доработку", field: "Причина возврата" },
   refuse: { button: "Отказать", field: "Причина отказа" },
+  confirm_requested_due: { button: "Подтвердить запрошенный срок" },
+  propose_due: { button: "Предложить срок", field: "Причина предложения" },
+  approve_due: { button: "Согласовать срок" },
+  reject_due: { button: "Отклонить срок" },
   comment: { button: "Добавить комментарий", field: "Комментарий" },
 };
 
@@ -72,6 +78,23 @@ function readIntent(storageKey: string): Intent | null {
         return "reason" in input && typeof input.reason === "string"
           ? saved
           : null;
+      case "confirm_requested_due":
+        return saved;
+      case "propose_due":
+        return "reason" in input &&
+          typeof input.reason === "string" &&
+          "proposedDueAt" in input &&
+          typeof input.proposedDueAt === "string" &&
+          Number.isFinite(Date.parse(input.proposedDueAt))
+          ? saved
+          : null;
+      case "approve_due":
+      case "reject_due":
+        return "proposalId" in input &&
+          typeof input.proposalId === "string" &&
+          isUuid(input.proposalId)
+          ? saved
+          : null;
       default:
         return null;
     }
@@ -85,8 +108,9 @@ function commandFor(
   detail: Detail,
   text: string,
   visibility: CommentVisibility,
+  proposedDueAt: string,
 ): RequestCommand {
-  const { version: expectedVersion, result } = detail;
+  const { version: expectedVersion, result, proposal } = detail;
   switch (action) {
     case "ask":
     case "answer":
@@ -94,6 +118,17 @@ function commandFor(
       return { action, input: { expectedVersion, text } };
     case "refuse":
       return { action, input: { expectedVersion, reason: text } };
+    case "confirm_requested_due":
+      return { action, input: { expectedVersion } };
+    case "propose_due":
+      return {
+        action,
+        input: { expectedVersion, proposedDueAt, reason: text },
+      };
+    case "approve_due":
+    case "reject_due":
+      if (!proposal) throw new Error("Карточка не содержит предложения срока.");
+      return { action, input: { expectedVersion, proposalId: proposal.id } };
     case "comment":
       return { action, input: { text, visibility } };
     case "accept":
@@ -137,12 +172,14 @@ export function TransitionForms({
   const [error, setError] = useState("");
   const [fieldError, setFieldError] = useState<{
     action: RequestAction;
+    field: Field;
     message: string;
   }>();
   const [drafts, setDrafts] = useState<Partial<Record<RequestAction, string>>>(
     {},
   );
   const [visibility, setVisibility] = useState<CommentVisibility>("PUBLIC");
+  const [dueDraft, setDueDraft] = useState("");
   const submission = useRef<AbortController | null>(null);
 
   useEffect(() => () => submission.current?.abort(), []);
@@ -163,7 +200,23 @@ export function TransitionForms({
   ) {
     event.preventDefault();
     if (submission.current || !detail) return;
-    const input = event.currentTarget.querySelector("textarea");
+    const form = event.currentTarget;
+    const textField =
+      action === "return" || action === "refuse" || action === "propose_due"
+        ? "reason"
+        : "text";
+    function showFieldError(field: Field, message: string) {
+      setFieldError({ action, field, message });
+      requestAnimationFrame(() =>
+        form
+          .querySelector<HTMLElement>(
+            field === "proposedDueAt"
+              ? 'input[type="datetime-local"]'
+              : "textarea",
+          )
+          ?.focus(),
+      );
+    }
     setError("");
     setFieldError(undefined);
     const text = (drafts[action] ?? "").replace(
@@ -172,9 +225,13 @@ export function TransitionForms({
     );
     let attempt = intent;
     if (!attempt) {
+      const offered = action === "propose_due" ? parseLocalDate(dueDraft) : "";
+      if (action === "propose_due" && !offered) {
+        showFieldError("proposedDueAt", "Укажите действительную дату и время.");
+        return;
+      }
       if (labels[action].field && (!text || Array.from(text).length > 2000)) {
-        setFieldError({ action, message: "Введите от 1 до 2000 символов." });
-        input?.focus();
+        showFieldError(textField, "Введите от 1 до 2000 символов.");
         return;
       }
       try {
@@ -190,6 +247,7 @@ export function TransitionForms({
             detail,
             text,
             canWriteInternal ? visibility : "PUBLIC",
+            offered,
           ),
         };
         localStorage.setItem(storageKey, JSON.stringify(attempt));
@@ -220,6 +278,7 @@ export function TransitionForms({
       clearIntent(attempt.key);
       setDrafts((previous) => ({ ...previous, [action]: "" }));
       if (action === "comment") setVisibility("PUBLIC");
+      if (action === "propose_due") setDueDraft("");
       onRefresh();
     } catch (failure) {
       if (controller.signal.aborted) return;
@@ -233,6 +292,8 @@ export function TransitionForms({
           }));
           if (command.action === "comment")
             setVisibility(command.input.visibility);
+          if (command.action === "propose_due")
+            setDueDraft(localDate(command.input.proposedDueAt));
         }
         if (failure.status === 401) {
           onSessionEnded();
@@ -269,6 +330,7 @@ export function TransitionForms({
             restoreDraft();
           } else {
             setDrafts({});
+            setDueDraft("");
           }
           clearIntent(attempt.key);
           onRefresh(
@@ -281,12 +343,13 @@ export function TransitionForms({
         if (failure.status === 400 || failure.status === 422) {
           clearIntent(attempt.key);
           const field =
-            action === "return" || action === "refuse" ? "reason" : "text";
+            action === "propose_due" && failure.fieldErrors.proposedDueAt
+              ? "proposedDueAt"
+              : textField;
           const message = failure.fieldErrors[field];
           if (message) {
             restoreDraft();
-            setFieldError({ action, message });
-            requestAnimationFrame(() => input?.focus());
+            showFieldError(field, message);
           } else setError(failure.message);
           return;
         }
@@ -316,9 +379,22 @@ export function TransitionForms({
       ? intent.command.input.visibility
       : undefined;
   if (savedVisibility === "INTERNAL" && !canWriteInternal) return null;
+  const savedAction = intent?.command.action;
+  if (
+    ((savedAction === "confirm_requested_due" ||
+      savedAction === "propose_due") &&
+      account.role !== "SERVICE_MANAGER") ||
+    ((savedAction === "approve_due" || savedAction === "reject_due") &&
+      account.role !== "REQUESTER")
+  )
+    return null;
   const actions = intent ? [intent.command.action] : available;
   if (actions.length === 0) return null;
   const savedText = intent ? inputText(intent.command.input) : undefined;
+  const savedDue =
+    intent?.command.action === "propose_due"
+      ? localDate(intent.command.input.proposedDueAt)
+      : undefined;
 
   return (
     <section aria-labelledby="request-transitions">
@@ -331,7 +407,13 @@ export function TransitionForms({
         const { button, field } = labels[action];
         const fieldId = `transition-${action}`;
         const fieldMessage =
-          fieldError?.action === action ? fieldError.message : undefined;
+          fieldError?.action === action && fieldError.field !== "proposedDueAt"
+            ? fieldError.message
+            : undefined;
+        const dueMessage =
+          fieldError?.action === action && fieldError.field === "proposedDueAt"
+            ? fieldError.message
+            : undefined;
         return (
           <form
             key={action}
@@ -339,6 +421,32 @@ export function TransitionForms({
             noValidate
             onSubmit={(event) => void submit(event, action)}
           >
+            {action === "propose_due" && (
+              <div className="request-field">
+                <label htmlFor="proposed-due-at">Предлагаемый срок</label>
+                <input
+                  id="proposed-due-at"
+                  type="datetime-local"
+                  step="0.001"
+                  required
+                  readOnly={Boolean(intent)}
+                  aria-invalid={Boolean(dueMessage)}
+                  aria-describedby={
+                    dueMessage ? "proposed-due-at-error" : undefined
+                  }
+                  value={savedDue ?? dueDraft}
+                  onChange={(event) => {
+                    setDueDraft(event.target.value);
+                    setFieldError(undefined);
+                  }}
+                />
+                {dueMessage && (
+                  <span id="proposed-due-at-error" role="alert">
+                    {dueMessage}
+                  </span>
+                )}
+              </div>
+            )}
             {field && (
               <div className="request-field">
                 <label htmlFor={fieldId}>{field}</label>

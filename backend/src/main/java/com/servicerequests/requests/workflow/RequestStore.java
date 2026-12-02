@@ -37,10 +37,23 @@ class RequestStore {
           (SELECT max(e.occurred_at) FROM request_events e
            WHERE r.status = 'IN_PROGRESS' AND e.request_id = r.id AND e.type = 'RETURNED') AS returned_at,
           result.result_text, result.submitted_at,
-          EXISTS (SELECT 1 FROM result_revisions prior WHERE prior.request_id = r.id) AS has_results
+          EXISTS (SELECT 1 FROM result_revisions prior WHERE prior.request_id = r.id) AS has_results,
+          proposal.id AS latest_proposal_id, proposal.status AS proposal_status, proposal.proposed_by,
+          proposal.proposed_at, proposal.proposed_due_at, proposal.reason,
+          proposer.display_name AS proposer_name,
+          EXISTS (SELECT 1 FROM request_events confirmation
+                  WHERE confirmation.request_id = r.id AND confirmation.type = 'DUE_CONFIRMED'
+                    AND confirmation.occurred_at >= proposal.proposed_due_at) AS confirmed_after_expiry
       """
           + FROM_REQUESTS
-          + "LEFT JOIN result_revisions result ON result.id = r.result_id ";
+          + """
+          LEFT JOIN result_revisions result ON result.id = r.result_id
+          LEFT JOIN LATERAL (
+            SELECT d.* FROM deadline_proposals d WHERE d.request_id = r.id
+            ORDER BY d.sequence_no DESC LIMIT 1
+          ) proposal ON true
+          LEFT JOIN users proposer ON proposer.id = proposal.proposed_by
+          """;
   private static final String HISTORY_SCOPE =
       """
       FROM request_events e JOIN users a ON a.id = e.actor_id
@@ -158,7 +171,14 @@ class RequestStore {
       Instant now,
       String details,
       UUID correlationId) {
-    event(actor, receipt, type, now, details, correlationId, null, null);
+    event(
+        actor,
+        receipt,
+        type,
+        now,
+        details,
+        correlationId,
+        new EventLinks(null, null, null, null, null));
   }
 
   void event(
@@ -168,19 +188,8 @@ class RequestStore {
       Instant now,
       String details,
       UUID correlationId,
-      UUID clarificationId,
-      UUID resultId) {
-    event(
-        actor,
-        receipt,
-        type,
-        "PUBLIC",
-        now,
-        details,
-        correlationId,
-        clarificationId,
-        resultId,
-        null);
+      EventLinks links) {
+    event(actor, receipt, type, "PUBLIC", now, details, correlationId, links);
   }
 
   private void event(
@@ -191,15 +200,13 @@ class RequestStore {
       Instant now,
       String details,
       UUID correlationId,
-      UUID clarificationId,
-      UUID resultId,
-      UUID commentId) {
+      EventLinks links) {
     jdbc.sql(
             """
         INSERT INTO request_events (id, request_id, actor_id, type, visibility, occurred_at,
-            details, correlation_id, clarification_id, result_id, comment_id)
+            details, correlation_id, clarification_id, result_id, comment_id, proposal_id, closed_proposal_id)
         VALUES (:id, :request, :actor, :type, :visibility, :created,
-            CAST(:details AS jsonb), :correlation, :clarification, :result, :comment)
+            CAST(:details AS jsonb), :correlation, :clarification, :result, :comment, :proposal, :closedProposal)
         """)
         .param("id", receipt.eventId())
         .param("request", receipt.requestId())
@@ -209,9 +216,11 @@ class RequestStore {
         .param("created", databaseTime(now))
         .param("details", details)
         .param("correlation", correlationId)
-        .param("clarification", clarificationId)
-        .param("result", resultId)
-        .param("comment", commentId)
+        .param("clarification", links.clarificationId())
+        .param("result", links.resultId())
+        .param("comment", links.commentId())
+        .param("proposal", links.proposalId())
+        .param("closedProposal", links.closedProposalId())
         .update();
   }
 
@@ -242,9 +251,52 @@ class RequestStore {
         now,
         details,
         correlationId,
-        null,
-        null,
-        receipt.entityId());
+        new EventLinks(null, null, receipt.entityId(), null, null));
+  }
+
+  void updateDue(UUID requestId, Instant agreedDue) {
+    jdbc.sql(
+            """
+        UPDATE requests SET version = version + 1,
+          initial_promised_due_at = coalesce(initial_promised_due_at, :due),
+          current_due_at = coalesce(:due, current_due_at)
+        WHERE id = :id
+        """)
+        .param("id", requestId)
+        .param("due", agreedDue == null ? null : databaseTime(agreedDue))
+        .update();
+  }
+
+  void proposeDue(UUID requestId, UUID id, UUID proposer, Instant now, RequestDeadline input) {
+    jdbc.sql(
+            """
+        INSERT INTO deadline_proposals
+            (id, request_id, proposed_by, proposed_at, proposed_due_at, reason, status)
+        VALUES (:id, :request, :proposer, :now, :due, :reason, 'PENDING')
+        """)
+        .param("id", id)
+        .param("request", requestId)
+        .param("proposer", proposer)
+        .param("now", databaseTime(now))
+        .param("due", databaseTime(input.proposedDueAt()))
+        .param("reason", input.reason())
+        .update();
+  }
+
+  void closeProposal(UUID id, RequestDeadline.Status status, UUID closedBy, Instant at) {
+    int updated =
+        jdbc.sql(
+                """
+            UPDATE deadline_proposals SET status = :status, closed_by = :actor, closed_at = :at
+            WHERE id = :id AND status = 'PENDING'
+            """)
+            .param("id", id)
+            .param("status", status.name())
+            .param("actor", closedBy)
+            .param("at", databaseTime(at))
+            .update();
+    if (updated != 1)
+      throw new IllegalStateException("Proposal is no longer pending under request lock");
   }
 
   void openClarification(UUID requestId, UUID id, UUID actorId, Instant now) {
@@ -355,8 +407,8 @@ class RequestStore {
       where.append(" AND r.terminal_at IS NULL");
       where.append(
           query.openLate()
-              ? " AND r.requested_due_at < :asOf"
-              : " AND r.requested_due_at >= :asOf");
+              ? " AND coalesce(r.current_due_at, r.requested_due_at) < :asOf"
+              : " AND coalesce(r.current_due_at, r.requested_due_at) >= :asOf");
       params.put("asOf", databaseTime(asOf));
     }
     long total =
@@ -410,6 +462,7 @@ class RequestStore {
             WHEN 'CLARIFICATION_ASKED' THEN clarification_id = :entity
             WHEN 'RESULT_SUBMITTED' THEN result_id = :entity
             WHEN 'COMMENT_ADDED' THEN comment_id = :entity
+            WHEN 'DUE_PROPOSED' THEN proposal_id = :entity
             ELSE CAST(:entity AS uuid) IS NULL
         END
         """)
@@ -454,6 +507,7 @@ class RequestStore {
   private static RequestViews.Snapshot snapshot(ResultSet row, int index) throws SQLException {
     UUID assigneeId = row.getObject("assignee_id", UUID.class);
     UUID resultId = row.getObject("result_id", UUID.class);
+    UUID proposalId = row.getObject("latest_proposal_id", UUID.class);
     Instant terminalAt = instant(row, "terminal_at");
     return new RequestViews.Snapshot(
         row.getObject("id", UUID.class),
@@ -466,6 +520,19 @@ class RequestStore {
         row.getInt("version"),
         instant(row, "created_at"),
         instant(row, "requested_due_at"),
+        instant(row, "initial_promised_due_at"),
+        instant(row, "current_due_at"),
+        proposalId == null
+            ? null
+            : new RequestDeadline.Proposal(
+                proposalId,
+                RequestDeadline.Status.valueOf(row.getString("proposal_status")),
+                instant(row, "proposed_due_at"),
+                row.getString("reason"),
+                instant(row, "proposed_at"),
+                row.getObject("proposed_by", UUID.class),
+                row.getString("proposer_name"),
+                row.getBoolean("confirmed_after_expiry")),
         new RequestViews.Contact(row.getString("author_name"), row.getString("author_email")),
         new RequestViews.Contact(
             row.getString("department_name"), row.getString("department_email")),
@@ -500,11 +567,55 @@ class RequestStore {
           case "CREATED" -> List.of("status");
           case "ASSIGNED", "REASSIGNED" -> List.of("previousAssigneeName", "newAssigneeName");
           case "CLARIFICATION_ASKED", "CLARIFICATION_ANSWERED" -> List.of("intervalId", "text");
-          case "RESULT_SUBMITTED" -> List.of("resultId", "revisionNumber", "text");
+          case "RESULT_SUBMITTED" ->
+              List.of(
+                  "resultId",
+                  "revisionNumber",
+                  "text",
+                  "closedProposalId",
+                  "closedProposalStatus",
+                  "closedProposalAt");
           case "RETURNED" -> List.of("resultId", "reason");
           case "ACCEPTED" -> List.of("resultId", "effectiveDueAt", "dueKind", "terminalLate");
           case "REFUSED" ->
-              List.of("reason", "intervalId", "effectiveDueAt", "dueKind", "terminalLate");
+              List.of(
+                  "reason",
+                  "intervalId",
+                  "effectiveDueAt",
+                  "dueKind",
+                  "terminalLate",
+                  "closedProposalId",
+                  "closedProposalStatus",
+                  "closedProposalAt");
+          case "DUE_CONFIRMED" ->
+              List.of(
+                  "previousDueAt",
+                  "newDueAt",
+                  "previousDueKind",
+                  "closedProposalId",
+                  "closedProposalStatus",
+                  "closedProposalAt");
+          case "DUE_PROPOSED" ->
+              List.of(
+                  "proposalId",
+                  "previousDueAt",
+                  "proposedDueAt",
+                  "reason",
+                  "closedProposalId",
+                  "closedProposalStatus",
+                  "closedProposalAt");
+          case "DUE_APPROVED" ->
+              List.of(
+                  "proposalId",
+                  "previousDueAt",
+                  "newDueAt",
+                  "previousDueKind",
+                  "reason",
+                  "proposedByName",
+                  "overdueFrom",
+                  "overdueUntil");
+          case "DUE_REJECTED" ->
+              List.of("proposalId", "previousDueAt", "proposedDueAt", "reason", "proposedByName");
           case "COMMENT_ADDED" -> List.of("commentId", "visibility", "text");
           default -> throw new IllegalStateException("Unknown request event " + type);
         };
@@ -535,4 +646,11 @@ class RequestStore {
   }
 
   record Receipt(UUID requestId, UUID eventId, String fingerprint, UUID entityId) {}
+
+  record EventLinks(
+      UUID clarificationId,
+      UUID resultId,
+      UUID commentId,
+      UUID proposalId,
+      UUID closedProposalId) {}
 }

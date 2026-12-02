@@ -57,6 +57,7 @@ class RequestCreationIT {
   private static final String ARCHIVE = "00000000-0000-4000-8000-000000000104";
   private static final String NOW = "2026-12-02T12:00:00.000Z";
   private static final String DUE = "2026-12-03T22:00:00.000Z";
+  private static final String WORKFLOW_DUE = "2026-12-02T15:00:00.000Z";
   private static final String IT_EXECUTOR = "00000000-0000-4000-8000-000000000003";
   private static final String TRANSPORT_EXECUTOR = "00000000-0000-4000-8000-000000000004";
   private static final String SECOND_IT_EXECUTOR = "00000000-0000-4000-8000-000000000008";
@@ -1706,6 +1707,587 @@ class RequestCreationIT {
     }
   }
 
+  @Test
+  void t06ProposalExpiresAtItsDeadlineWithoutWritingUntilASuccessfulCommand() {
+    var author = signIn("requester");
+    var manager = signIn("manager.it");
+    var id = createItForAssignment(author);
+    String offered = "2026-12-02T13:00:00.000Z";
+    var proposed = transition(manager, id, "propose_due", dueProposal(1, offered));
+    String proposal = proposed.path("entityId").asText();
+    assertThat(proposed.at("/request/proposal/id").asText()).isEqualTo(proposal);
+    assertThat(proposed.at("/request/effectiveDueAt").asText()).isEqualTo(DUE);
+    assertThat(proposed.at("/request/initialPromisedDueAt").isNull()).isTrue();
+    assertThat(body(get(REQUESTS + "/" + id, author)).path("availableActions").toString())
+        .contains("approve_due", "reject_due");
+    assertError(
+        action(
+            manager,
+            id,
+            "propose_due",
+            UUID.randomUUID(),
+            dueProposal(2, "2026-12-02T14:00:00.000Z")),
+        HttpStatus.CONFLICT,
+        "NOT_ALLOWED_STATE");
+
+    BUSINESS_TIME.set(Instant.parse(offered));
+    var before = createRecordCounts();
+    var read = body(get(REQUESTS + "/" + id, author));
+    assertThat(read.at("/proposal/status").asText()).isEqualTo("EXPIRED");
+    assertThat(read.path("attention").toString()).contains("PROPOSAL_EXPIRED");
+    assertThat(read.path("availableActions").toString())
+        .doesNotContain("approve_due", "reject_due");
+    var decision = Map.<String, Object>of("expectedVersion", 2, "proposalId", proposal);
+    var key = UUID.randomUUID();
+    assertError(
+        action(author, id, "approve_due", key, decision), HttpStatus.CONFLICT, "PROPOSAL_EXPIRED");
+    advance(1, ChronoUnit.MILLIS);
+    assertError(
+        action(author, id, "reject_due", key, decision), HttpStatus.CONFLICT, "PROPOSAL_EXPIRED");
+    assertThat(createRecordCounts()).isEqualTo(before);
+    assertThat(proposalStatus(proposal)).isEqualTo("PENDING");
+    assertFieldError(
+        action(manager, id, "propose_due", key, dueProposal(2, offered)), "proposedDueAt");
+    assertThat(proposalStatus(proposal)).isEqualTo("PENDING");
+
+    var confirmed = transition(manager, id, "confirm_requested_due", Map.of("expectedVersion", 2));
+    assertThat(confirmed.at("/request/initialPromisedDueAt").asText()).isEqualTo(DUE);
+    assertThat(confirmed.at("/request/currentDueAt").asText()).isEqualTo(DUE);
+    assertThat(confirmed.at("/request/proposal/status").asText()).isEqualTo("EXPIRED");
+    assertThat(confirmed.at("/request/attention").toString()).doesNotContain("PROPOSAL_EXPIRED");
+    assertThat(proposalStatus(proposal)).isEqualTo("EXPIRED");
+    var event = dueHistory(author, id).get(2);
+    assertThat(event.path("type").asText()).isEqualTo("DUE_CONFIRMED");
+    assertClosure(event, proposal, "EXPIRED", offered);
+  }
+
+  @Test
+  void t06ApprovalKeepsTheFirstPromiseAndRecordsThePriorOverduePeriod() {
+    var author = signIn("requester");
+    var manager = signIn("manager.it");
+    var id = assignedIt(author, manager);
+    String first = "2026-12-02T13:00:00.000Z";
+    String second = "2026-12-02T16:00:00.000Z";
+    var proposed = transition(manager, id, "propose_due", dueProposal(2, first));
+    BUSINESS_TIME.set(Instant.parse(first).minusMillis(1));
+    String proposalId = proposed.path("entityId").asText();
+    var approved =
+        transition(
+            author, id, "approve_due", Map.of("expectedVersion", 3, "proposalId", proposalId));
+    assertThat(approved.at("/request/initialPromisedDueAt").asText()).isEqualTo(first);
+    assertThat(approved.at("/request/currentDueAt").asText()).isEqualTo(first);
+    assertThat(approved.at("/request/dueKind").asText()).isEqualTo("PROMISED");
+    var asked =
+        transition(manager, id, "ask", Map.of("expectedVersion", 4, "text", "Уточните место"));
+    assertThat(asked.at("/request/currentDueAt").asText()).isEqualTo(first);
+    BUSINESS_TIME.set(Instant.parse(first));
+    assertThat(body(get(REQUESTS + "/" + id, author)).path("openLate").asBoolean()).isFalse();
+    advance(1, ChronoUnit.MILLIS);
+    assertThat(ids(get(REQUESTS + "?openLate=true&size=100", author))).contains(id);
+    assertThat(ids(get(REQUESTS + "?openLate=false&size=100", author))).doesNotContain(id);
+    var future = transition(manager, id, "propose_due", dueProposal(5, second));
+    var waiting = body(get(REQUESTS + "/" + id, author));
+    assertThat(waiting.path("attention").findValuesAsText("code"))
+        .containsExactly("ANSWER_CLARIFICATION", "REVIEW_DUE_PROPOSAL", "OPEN_LATE");
+    var reassigned = transition(manager, id, "reassign", assignment(SECOND_IT_EXECUTOR, 6));
+    assertThat(reassigned.at("/request/proposal/id").asText())
+        .isEqualTo(future.path("entityId").asText());
+    BUSINESS_TIME.set(Instant.parse("2026-12-02T14:00:00.000Z"));
+    var moved =
+        transition(
+            author,
+            id,
+            "approve_due",
+            Map.of("expectedVersion", 7, "proposalId", future.path("entityId").asText()));
+    assertThat(moved.at("/request/requestedDueAt").asText()).isEqualTo(WORKFLOW_DUE);
+    assertThat(moved.at("/request/initialPromisedDueAt").asText()).isEqualTo(first);
+    assertThat(moved.at("/request/currentDueAt").asText()).isEqualTo(second);
+    assertThat(moved.at("/request/status").asText()).isEqualTo("WAITING_CLARIFICATION");
+    assertThat(moved.at("/request/openLate").asBoolean()).isFalse();
+    assertThat(ids(get(REQUESTS + "?openLate=true&size=100", author))).doesNotContain(id);
+    var event = dueHistory(author, id).get(7);
+    assertThat(event.path("type").asText()).isEqualTo("DUE_APPROVED");
+    assertThat(event.at("/details/previousDueAt").asText()).isEqualTo(first);
+    assertThat(event.at("/details/newDueAt").asText()).isEqualTo(second);
+    assertThat(event.at("/details/previousDueKind").asText()).isEqualTo("PROMISED");
+    assertThat(event.at("/details/overdueFrom").asText()).isEqualTo(first);
+    assertThat(event.at("/details/overdueUntil").asText()).isEqualTo("2026-12-02T14:00:00.000Z");
+    assertThat(event.at("/details/proposedByName").asText()).isNotBlank();
+    assertThat(event.at("/details/reason").asText()).isEqualTo("Проверка срока");
+    assertThat(event.path("actorName").asText())
+        .isNotEqualTo(event.at("/details/proposedByName").asText());
+
+    transition(author, id, "answer", Map.of("expectedVersion", 8, "text", "Уточнение"));
+    var result =
+        transition(manager, id, "submit_result", Map.of("expectedVersion", 9, "text", "Готово"));
+    BUSINESS_TIME.set(Instant.parse(second));
+    var accepted =
+        transition(
+            author,
+            id,
+            "accept",
+            Map.of("expectedVersion", 10, "resultId", result.path("entityId").asText()));
+    assertThat(accepted.at("/request/terminalLate").asBoolean()).isFalse();
+    assertThat(accepted.at("/request/effectiveDueAt").asText()).isEqualTo(second);
+    assertThat(accepted.at("/request/dueKind").asText()).isEqualTo("PROMISED");
+  }
+
+  private static Map<String, Object> dueProposal(int version, String due) {
+    return Map.of("expectedVersion", version, "proposedDueAt", due, "reason", "Проверка срока");
+  }
+
+  @Test
+  void t06EnforcesRoleScopeTargetsAndDecisionReplay() {
+    var author = signIn("requester");
+    var manager = signIn("manager.it");
+    var executor = signIn("executor.it");
+    var foreign = signIn("manager.transport");
+    var otherAuthor = signIn("requester.other");
+    var org = signIn("org.manager");
+    var id = assignedIt(author, manager);
+    String offered = "2026-12-02T13:00:00.000Z";
+    var input = dueProposal(2, offered);
+    var key = UUID.randomUUID();
+    for (var reader : List.of(author, executor, org)) {
+      assertError(action(reader, id, "propose_due", key, input), HttpStatus.FORBIDDEN, "FORBIDDEN");
+    }
+    for (var outsider : List.of(foreign, otherAuthor)) {
+      assertError(
+          action(outsider, id, "propose_due", key, input), HttpStatus.NOT_FOUND, "NOT_FOUND");
+      assertError(
+          get(REQUESTS + "/" + id + "/history", outsider), HttpStatus.NOT_FOUND, "NOT_FOUND");
+    }
+    assertError(
+        action(new Client(null, null), id, "propose_due", key, input),
+        HttpStatus.UNAUTHORIZED,
+        "UNAUTHENTICATED");
+    assertError(
+        action(new Client(manager.cookie(), null), id, "propose_due", key, input),
+        HttpStatus.FORBIDDEN,
+        "CSRF_INVALID");
+    assertFieldError(
+        action(manager, id, "propose_due", key, dueProposal(2, WORKFLOW_DUE)), "proposedDueAt");
+    assertFieldError(
+        action(
+            manager,
+            id,
+            "propose_due",
+            key,
+            Map.of("expectedVersion", 2, "proposedDueAt", offered, "reason", "  ")),
+        "reason");
+    assertFieldError(
+        action(
+            manager,
+            id,
+            "propose_due",
+            key,
+            Map.of("expectedVersion", 2, "proposedDueAt", offered, "reason", "я".repeat(2001))),
+        "reason");
+    assertFieldError(
+        action(
+            manager,
+            id,
+            "propose_due",
+            key,
+            Map.of(
+                "expectedVersion",
+                2,
+                "proposedDueAt",
+                offered,
+                "reason",
+                "График",
+                "proposedBy",
+                "author")),
+        "proposedBy");
+    var posted = action(manager, id, "propose_due", key, input);
+    assertThat(posted.getStatusCode()).isEqualTo(HttpStatus.OK);
+    var proposed = body(posted);
+    var proposal = proposed.path("entityId").asText();
+    var decision = Map.<String, Object>of("expectedVersion", 3, "proposalId", proposal);
+    assertError(
+        action(
+            manager, id, "confirm_requested_due", UUID.randomUUID(), Map.of("expectedVersion", 3)),
+        HttpStatus.CONFLICT,
+        "NOT_ALLOWED_STATE");
+    for (var reader : List.of(manager, executor, org)) {
+      assertError(
+          action(reader, id, "approve_due", UUID.randomUUID(), decision),
+          HttpStatus.FORBIDDEN,
+          "FORBIDDEN");
+    }
+    assertError(
+        action(otherAuthor, id, "reject_due", UUID.randomUUID(), decision),
+        HttpStatus.NOT_FOUND,
+        "NOT_FOUND");
+    var orgCard = body(get(REQUESTS + "/" + id, org));
+    assertThat(orgCard.path("availableActions").isEmpty()).isTrue();
+    assertThat(orgCard.at("/proposal/reason").asText()).isEqualTo("Проверка срока");
+    assertThat(orgCard.path("proposal").properties())
+        .extracting(Map.Entry::getKey)
+        .containsExactlyInAnyOrder("id", "status", "proposedDueAt", "reason", "proposedAt");
+    assertError(
+        action(
+            author,
+            id,
+            "reject_due",
+            key,
+            Map.of("expectedVersion", 3, "proposalId", UUID.randomUUID())),
+        HttpStatus.CONFLICT,
+        "STALE_TARGET");
+    var rejected = action(author, id, "reject_due", key, decision);
+    assertThat(rejected.getStatusCode()).isEqualTo(HttpStatus.OK);
+    assertThat(body(rejected).at("/request/proposal/status").asText()).isEqualTo("REJECTED");
+    assertThat(body(rejected).at("/request/effectiveDueAt").asText()).isEqualTo(WORKFLOW_DUE);
+    assertThat(body(rejected).at("/request/initialPromisedDueAt").isNull()).isTrue();
+
+    transition(manager, id, "confirm_requested_due", Map.of("expectedVersion", 4));
+    var replay = action(author, id, "reject_due", key, decision);
+    assertThat(replay.getStatusCode()).isEqualTo(HttpStatus.OK);
+    assertThat(body(replay).path("replayed").asBoolean()).isTrue();
+    assertThat(body(replay).path("eventId")).isEqualTo(body(rejected).path("eventId"));
+    assertThat(body(replay).at("/request/version").asInt()).isEqualTo(5);
+    var proposalReplay = action(manager, id, "propose_due", key, input);
+    assertThat(proposalReplay.getStatusCode()).isEqualTo(HttpStatus.OK);
+    assertThat(body(proposalReplay).path("eventId")).isEqualTo(proposed.path("eventId"));
+    assertThat(body(proposalReplay).path("entityId")).isEqualTo(proposed.path("entityId"));
+    assertError(
+        action(manager, id, "propose_due", key, dueProposal(2, "2026-12-02T14:00:00.000Z")),
+        HttpStatus.CONFLICT,
+        "IDEMPOTENCY_CONFLICT");
+    assertError(
+        action(manager, UUID.randomUUID().toString(), "propose_due", key, input),
+        HttpStatus.NOT_FOUND,
+        "NOT_FOUND");
+    var events = dueHistory(author, id);
+    assertThat(events.findValuesAsText("type"))
+        .containsExactly("CREATED", "ASSIGNED", "DUE_PROPOSED", "DUE_REJECTED", "DUE_CONFIRMED");
+    assertThat(events.toString()).doesNotContain("proposedById", "correlationId");
+    assertThat(events.get(4).at("/details/previousDueAt"))
+        .isEqualTo(events.get(4).at("/details/newDueAt"));
+  }
+
+  @Test
+  void t06ReplacementAndTerminalCommandsCloseProposalsWithTheCorrectTime() {
+    var author = signIn("requester");
+    var manager = signIn("manager.it");
+    var id = assignedIt(author, manager);
+    String first = "2026-12-02T13:00:00.000Z";
+    String second = "2026-12-02T14:00:00.000Z";
+    String third = "2026-12-02T15:00:00.000Z";
+    var agreedOffer = transition(manager, id, "propose_due", dueProposal(2, first));
+    transition(
+        author,
+        id,
+        "approve_due",
+        Map.of("expectedVersion", 3, "proposalId", agreedOffer.path("entityId").asText()));
+    var expiredOffer = transition(manager, id, "propose_due", dueProposal(4, second));
+    var expiredId = expiredOffer.path("entityId").asText();
+    BUSINESS_TIME.set(Instant.parse(second).plusMillis(1));
+    var replacement = transition(manager, id, "propose_due", dueProposal(5, third));
+    var replacementId = replacement.path("entityId").asText();
+    assertThat(replacementId).isNotEqualTo(expiredId);
+    assertClosure(dueHistory(author, id).get(5), expiredId, "EXPIRED", second);
+    assertThat(proposalStatus(expiredId)).isEqualTo("EXPIRED");
+    assertError(
+        action(
+            author,
+            id,
+            "approve_due",
+            UUID.randomUUID(),
+            Map.of("expectedVersion", 6, "proposalId", expiredId)),
+        HttpStatus.CONFLICT,
+        "STALE_TARGET");
+    transition(manager, id, "ask", Map.of("expectedVersion", 6, "text", "Проверьте"));
+    var refused =
+        transition(manager, id, "refuse", Map.of("expectedVersion", 7, "reason", "Недоступно"));
+    assertThat(refused.at("/request/proposal/status").asText()).isEqualTo("SUPERSEDED");
+    assertThat(refused.at("/request/terminalLate").asBoolean()).isTrue();
+    assertThat(refused.at("/request/dueKind").asText()).isEqualTo("PROMISED");
+    assertThat(refused.at("/request/effectiveDueAt").asText()).isEqualTo(first);
+    assertThat(refused.at("/request/attention").isEmpty()).isTrue();
+    var event = dueHistory(author, id).get(7);
+    assertClosure(event, replacementId, "SUPERSEDED", "2026-12-02T14:00:00.001Z");
+    assertThat(event.at("/details/intervalId").asText()).isNotBlank();
+    assertThat(
+            count(
+                "SELECT count(*) FROM clarification_intervals WHERE request_id = ?::uuid AND end_at IS NOT NULL",
+                id))
+        .isEqualTo(1);
+
+    for (String code : List.of("submit_result", "refuse")) {
+      for (boolean expired : List.of(false, true)) {
+        BUSINESS_TIME.set(Instant.parse(NOW));
+        id = assignedIt(author, manager);
+        var proposed = transition(manager, id, "propose_due", dueProposal(2, first));
+        var proposedId = proposed.path("entityId").asText();
+        if (expired) BUSINESS_TIME.set(Instant.parse(first));
+        var result =
+            transition(
+                manager,
+                id,
+                code,
+                Map.of("expectedVersion", 3, code.equals("refuse") ? "reason" : "text", "Решение"));
+        var status = expired ? "EXPIRED" : "SUPERSEDED";
+        assertClosure(dueHistory(author, id).get(3), proposedId, status, expired ? first : NOW);
+        assertThat(proposalStatus(proposedId)).isEqualTo(status);
+        assertThat(result.at("/request/effectiveDueAt").asText()).isEqualTo(WORKFLOW_DUE);
+        assertThat(result.at("/request/attention").toString()).doesNotContain("PROPOSAL_EXPIRED");
+        assertError(
+            action(
+                author,
+                id,
+                "approve_due",
+                UUID.randomUUID(),
+                Map.of("expectedVersion", 4, "proposalId", proposedId)),
+            HttpStatus.CONFLICT,
+            "NOT_ALLOWED_STATE");
+        assertError(
+            action(manager, id, "propose_due", UUID.randomUUID(), dueProposal(4, second)),
+            HttpStatus.CONFLICT,
+            "NOT_ALLOWED_STATE");
+        if (code.equals("submit_result")) {
+          var returned =
+              transition(
+                  author,
+                  id,
+                  "return",
+                  Map.of(
+                      "expectedVersion",
+                      4,
+                      "resultId",
+                      result.path("entityId").asText(),
+                      "reason",
+                      "Дополните"));
+          assertThat(returned.at("/request/availableActions").toString())
+              .doesNotContain("approve_due");
+          var reopened = body(get(REQUESTS + "/" + id, manager));
+          assertThat(reopened.path("availableActions").toString())
+              .contains("propose_due", "confirm_requested_due");
+          if (expired)
+            assertThat(reopened.path("attention").toString()).contains("PROPOSAL_EXPIRED");
+          transition(manager, id, "confirm_requested_due", Map.of("expectedVersion", 5));
+          assertThat(body(get(REQUESTS + "/" + id, manager)).path("attention").toString())
+              .doesNotContain("PROPOSAL_EXPIRED");
+        }
+      }
+    }
+  }
+
+  @Test
+  void t06SerializesDeadlineCommandsAgainstOneAnotherAndLifecycleTransitions() throws Exception {
+    var author = signIn("requester");
+    var manager = signIn("manager.it");
+    jdbc.execute(
+        """
+        CREATE FUNCTION wait_for_deadline_test() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            PERFORM pg_advisory_xact_lock(4075);
+            RETURN NEW;
+        END;
+        $$;
+        CREATE TRIGGER wait_for_deadline_test BEFORE INSERT ON request_events
+        FOR EACH ROW WHEN (NEW.type IN ('DUE_APPROVED', 'DUE_REJECTED', 'REFUSED',
+            'RESULT_SUBMITTED', 'REASSIGNED', 'CLARIFICATION_ANSWERED'))
+        EXECUTE FUNCTION wait_for_deadline_test();
+        """);
+    try (var pool = Executors.newFixedThreadPool(2);
+        Connection barrier = dataSource.getConnection()) {
+      barrier.setAutoCommit(false);
+      for (var pair :
+          List.of(
+              List.of("approve_due", "reject_due"),
+              List.of("approve_due", "refuse"),
+              List.of("approve_due", "submit_result"),
+              List.of("approve_due", "reassign"),
+              List.of("approve_due", "answer"),
+              List.of("reject_due", "refuse"),
+              List.of("reject_due", "submit_result"))) {
+        String decisionAction = pair.getFirst();
+        String rival = pair.getLast();
+        for (boolean decisionFirst : List.of(true, false)) {
+          String id = assignedIt(author, manager);
+          int version = 2;
+          if (rival.equals("answer") || rival.equals("refuse")) {
+            transition(manager, id, "ask", Map.of("expectedVersion", version, "text", "Вопрос"));
+            version++;
+          }
+          String offered = "2026-12-02T13:00:00.000Z";
+          String proposal =
+              transition(manager, id, "propose_due", dueProposal(version, offered))
+                  .path("entityId")
+                  .asText();
+          int expected = version + 1;
+          var decision =
+              Map.<String, Object>of("expectedVersion", expected, "proposalId", proposal);
+          var rivalInput =
+              switch (rival) {
+                case "reject_due" -> decision;
+                case "refuse" ->
+                    Map.<String, Object>of("expectedVersion", expected, "reason", "Недоступно");
+                case "reassign" -> assignment(SECOND_IT_EXECUTOR, expected);
+                default -> Map.<String, Object>of("expectedVersion", expected, "text", "Готово");
+              };
+          var rivalActor = rival.equals("reject_due") || rival.equals("answer") ? author : manager;
+          var firstKey = UUID.randomUUID();
+          var secondKey = UUID.randomUUID();
+          try {
+            try (var statement = barrier.createStatement()) {
+              statement.execute("SELECT pg_advisory_xact_lock(4075)");
+            }
+            var winner =
+                pool.submit(
+                    () ->
+                        decisionFirst
+                            ? action(author, id, decisionAction, firstKey, decision)
+                            : action(rivalActor, id, rival, firstKey, rivalInput));
+            awaitWait("advisory");
+            var follower =
+                pool.submit(
+                    () ->
+                        decisionFirst
+                            ? action(rivalActor, id, rival, secondKey, rivalInput)
+                            : action(author, id, decisionAction, secondKey, decision));
+            awaitWait("transactionid");
+            barrier.commit();
+            var win = winner.get(10, TimeUnit.SECONDS);
+            String winningAction = decisionFirst ? decisionAction : rival;
+            assertThat(win.getStatusCode())
+                .as("%s vs %s, winner %s", decisionAction, rival, winningAction)
+                .isEqualTo(HttpStatus.OK);
+            assertError(follower.get(10, TimeUnit.SECONDS), HttpStatus.CONFLICT, "STALE_VERSION");
+            assertThat(count("SELECT count(*) FROM idempotency_records WHERE key = ?", secondKey))
+                .isZero();
+            assertThat(body(win).at("/request/version").asInt()).isEqualTo(expected + 1);
+            assertThat(dueHistory(author, id).size()).isEqualTo(expected + 1);
+            String proposalState =
+                switch (winningAction) {
+                  case "approve_due" -> "APPROVED";
+                  case "reject_due" -> "REJECTED";
+                  case "refuse", "submit_result" -> "SUPERSEDED";
+                  default -> "PENDING";
+                };
+            assertThat(proposalStatus(proposal)).isEqualTo(proposalState);
+            assertThat(body(win).at("/request/effectiveDueAt").asText())
+                .isEqualTo(winningAction.equals("approve_due") ? offered : WORKFLOW_DUE);
+          } finally {
+            barrier.rollback();
+          }
+        }
+      }
+    } finally {
+      jdbc.execute(
+          "DROP TRIGGER wait_for_deadline_test ON request_events; DROP FUNCTION wait_for_deadline_test()");
+    }
+  }
+
+  @Test
+  void t06MeasuresProposalExpiryAfterAcquiringThePostgresLock() throws Exception {
+    var author = signIn("requester");
+    var manager = signIn("manager.it");
+    var id = createItForAssignment(author);
+    String offered = "2026-12-02T13:00:00.000Z";
+    String proposal =
+        transition(manager, id, "propose_due", dueProposal(1, offered)).path("entityId").asText();
+    var replacement = dueProposal(2, "2026-12-02T14:00:00.000Z");
+    var replacementKey = UUID.randomUUID();
+    var decisionKey = UUID.randomUUID();
+    var decision = Map.<String, Object>of("expectedVersion", 2, "proposalId", proposal);
+    BUSINESS_TIME.set(Instant.parse(offered).minusMillis(1));
+    assertError(
+        action(manager, id, "propose_due", replacementKey, replacement),
+        HttpStatus.CONFLICT,
+        "NOT_ALLOWED_STATE");
+    try (var pool = Executors.newSingleThreadExecutor();
+        var barrier = dataSource.getConnection();
+        var lock = barrier.prepareStatement("SELECT id FROM requests WHERE id = ? FOR UPDATE")) {
+      barrier.setAutoCommit(false);
+      lock.setObject(1, UUID.fromString(id));
+      try {
+        lock.executeQuery().close();
+        var waiting = pool.submit(() -> action(author, id, "approve_due", decisionKey, decision));
+        awaitWait("transactionid");
+        advance(1, ChronoUnit.MILLIS);
+        barrier.commit();
+        assertError(waiting.get(10, TimeUnit.SECONDS), HttpStatus.CONFLICT, "PROPOSAL_EXPIRED");
+      } finally {
+        barrier.rollback();
+      }
+    }
+    assertThat(proposalStatus(proposal)).isEqualTo("PENDING");
+    assertThat(count("SELECT count(*) FROM idempotency_records WHERE key = ?", decisionKey))
+        .isZero();
+    var created = action(manager, id, "propose_due", replacementKey, replacement);
+    assertThat(created.getStatusCode()).isEqualTo(HttpStatus.OK);
+    assertClosure(dueHistory(author, id).get(2), proposal, "EXPIRED", offered);
+  }
+
+  @Test
+  void t06CommitFailureRestoresTheProposalClarificationAndIdempotencyKey() {
+    var author = signIn("requester");
+    var manager = signIn("manager.it");
+    String id = assignedIt(author, manager);
+    transition(manager, id, "ask", Map.of("expectedVersion", 2, "text", "Вопрос"));
+    var first = "2026-12-02T13:00:00.000Z";
+    String proposal =
+        transition(manager, id, "propose_due", dueProposal(3, first)).path("entityId").asText();
+    BUSINESS_TIME.set(Instant.parse(first));
+    var command = Map.<String, Object>of("expectedVersion", 4, "reason", "Отказ после уточнения");
+    var key = UUID.randomUUID();
+    jdbc.execute(
+        """
+        CREATE FUNCTION fail_deadline_test() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            RAISE EXCEPTION 'synthetic deadline commit failure';
+        END;
+        $$;
+        CREATE CONSTRAINT TRIGGER fail_deadline_test AFTER INSERT ON request_events
+        DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+        WHEN (NEW.type = 'REFUSED') EXECUTE FUNCTION fail_deadline_test();
+        """);
+    try {
+      assertError(
+          action(manager, id, "refuse", key, command),
+          HttpStatus.INTERNAL_SERVER_ERROR,
+          "INTERNAL_ERROR");
+      assertThat(proposalStatus(proposal)).isEqualTo("PENDING");
+      assertThat(
+              count(
+                  "SELECT count(*) FROM clarification_intervals WHERE request_id = ?::uuid AND end_at IS NULL",
+                  id))
+          .isEqualTo(1);
+      assertThat(count("SELECT count(*) FROM idempotency_records WHERE key = ?", key)).isZero();
+      assertThat(dueHistory(author, id).size()).isEqualTo(4);
+      assertThat(body(get(REQUESTS + "/" + id, author)).path("version").asInt()).isEqualTo(4);
+    } finally {
+      jdbc.execute(
+          "DROP TRIGGER fail_deadline_test ON request_events; DROP FUNCTION fail_deadline_test()");
+    }
+    var recovered = action(manager, id, "refuse", key, command);
+    assertThat(recovered.getStatusCode()).isEqualTo(HttpStatus.OK);
+    assertClosure(dueHistory(author, id).get(4), proposal, "EXPIRED", first);
+    var replay = action(manager, id, "refuse", key, command);
+    assertThat(replay.getStatusCode()).isEqualTo(HttpStatus.OK);
+    assertThat(body(replay).path("eventId")).isEqualTo(body(recovered).path("eventId"));
+    assertThat(body(replay).path("replayed").asBoolean()).isTrue();
+  }
+
+  private String proposalStatus(String id) {
+    return jdbc.queryForObject(
+        "SELECT status FROM deadline_proposals WHERE id = ?::uuid", String.class, id);
+  }
+
+  private JsonNode dueHistory(Client viewer, String id) {
+    var response = get(REQUESTS + "/" + id + "/history?size=100", viewer);
+    assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+    return body(response).path("items");
+  }
+
+  private static void assertClosure(JsonNode event, String id, String status, String at) {
+    assertThat(event.at("/details/closedProposalId").asText()).isEqualTo(id);
+    assertThat(event.at("/details/closedProposalStatus").asText()).isEqualTo(status);
+    assertThat(event.at("/details/closedProposalAt").asText()).isEqualTo(at);
+  }
+
   private ResponseEntity<JsonNode> discussionCommand(
       String command, String id, UUID key, Client author, Client manager, Client executor) {
     return switch (command) {
@@ -1733,7 +2315,7 @@ class RequestCreationIT {
 
   private String assignedIt(Client author, Client manager) {
     var form = it("Проверка рабочего процесса");
-    form.put("requestedDueAt", "2026-12-02T15:00:00.000Z");
+    form.put("requestedDueAt", WORKFLOW_DUE);
     var created = create(author, UUID.randomUUID(), form);
     assertThat(created.getStatusCode()).isEqualTo(HttpStatus.CREATED);
     String id = body(created).path("requestId").asText();

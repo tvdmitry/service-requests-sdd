@@ -65,10 +65,17 @@ export function formFields(input?: RequestInput): FormFields {
   };
 }
 
-function localDate(utc: string) {
+export function localDate(utc: string) {
   const date = new Date(utc);
   const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
   return local.toISOString().slice(0, -1);
+}
+
+export function parseLocalDate(value: string) {
+  const parsed = new Date(value);
+  if (!Number.isFinite(parsed.getTime())) return "";
+  const utc = parsed.toISOString();
+  return localDate(utc).slice(0, value.length) === value ? utc : "";
 }
 
 export function validateForm(
@@ -89,18 +96,14 @@ export function validateForm(
   }
 
   function date(field: "requestedDueAt" | "details.tripAt") {
-    const value = fields[field];
-    const parsed = new Date(value);
-    if (
-      !Number.isFinite(parsed.getTime()) ||
-      localDate(parsed.toISOString()).slice(0, value.length) !== value
-    ) {
+    const utc = parseLocalDate(fields[field]);
+    if (!utc) {
       errors[field] = "Укажите действительную дату и время.";
       return "";
     }
-    if (parsed.getTime() <= now)
+    if (Date.parse(utc) <= now)
       errors[field] = "Укажите дату и время в будущем.";
-    return parsed.toISOString();
+    return utc;
   }
 
   if (!fields.projectId) errors.projectId = "Выберите проект.";

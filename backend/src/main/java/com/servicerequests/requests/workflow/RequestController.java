@@ -115,6 +115,30 @@ class RequestController {
             UUID.fromString(CorrelationIdFilter.id(request))));
   }
 
+  @PostMapping(
+      path = "/{id}/actions/{action:confirm_requested_due|propose_due|approve_due|reject_due}",
+      consumes = MediaType.APPLICATION_JSON_VALUE)
+  ResponseEntity<RequestViews.Mutation> deadline(
+      @AuthenticationPrincipal Account actor,
+      @PathVariable String id,
+      @PathVariable String action,
+      @RequestHeader("Idempotency-Key") String key,
+      @RequestHeader(name = "X-Expected-Account", required = false) String expectedAccount,
+      @RequestHeader(HttpHeaders.CONTENT_TYPE) MediaType contentType,
+      @RequestBody byte[] body,
+      HttpServletRequest request) {
+    UUID uuid = submissionKey(actor, key, expectedAccount);
+    var command = RequestDeadline.Action.fromPath(action);
+    return noStore(
+        workflow.deadline(
+            actor,
+            CreateRequest.parseId(id),
+            command,
+            uuid,
+            RequestDeadline.parse(command, readBody(contentType, body)),
+            UUID.fromString(CorrelationIdFilter.id(request))));
+  }
+
   @PostMapping(path = "/{id}/comments", consumes = MediaType.APPLICATION_JSON_VALUE)
   ResponseEntity<RequestViews.Mutation> comment(
       @AuthenticationPrincipal Account actor,

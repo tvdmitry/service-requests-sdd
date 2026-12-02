@@ -86,6 +86,7 @@ export function RequestListPage() {
                   <span>
                     {statuses[row.status]} · {dueKinds[row.dueKind]}{" "}
                     {date(row.effectiveDueAt)}
+                    {hasExpiredProposal(row) && " · Предложение истекло"}
                   </span>
                   {row.nextAction && (
                     <span>
@@ -94,7 +95,12 @@ export function RequestListPage() {
                       {roleNames[row.nextAction.role]}
                     </span>
                   )}
-                  {row.terminalLate && <span>Принята с опозданием</span>}
+                  {row.terminalLate && (
+                    <span>
+                      {row.status === "REFUSED" ? "Отказано" : "Принята"} с
+                      опозданием
+                    </span>
+                  )}
                   <RequestAttention row={row} />
                 </li>
               ))}
@@ -192,20 +198,28 @@ function RequestAttention({ row }: { row: Row }) {
     ANSWER_CLARIFICATION: "Требуется ответ на вопрос",
     REVIEW_RESULT: "Результат ожидает вашего решения",
     ACCEPTANCE_OVER_24H: "Ожидание приёмки от 24 часов",
+    REVIEW_DUE_PROPOSAL: "Требуется решение по предложенному сроку",
     OPEN_LATE: "Просрочена",
   };
+  const signals = row.attention.flatMap(({ code }) =>
+    code === "PROPOSAL_EXPIRED" ? [] : [{ code, label: labels[code] }],
+  );
   return (
     <>
       {row.acceptanceOver24h && <span>Требует внимания</span>}
-      {row.attention.length > 0 && (
+      {signals.length > 0 && (
         <ul className="request-attention" aria-label="Сигналы внимания">
-          {row.attention.map((item) => (
-            <li key={item.code}>{labels[item.code]}</li>
+          {signals.map((item) => (
+            <li key={item.code}>{item.label}</li>
           ))}
         </ul>
       )}
     </>
   );
+}
+
+function hasExpiredProposal(row: Row) {
+  return row.attention.some((item) => item.code === "PROPOSAL_EXPIRED");
 }
 
 function RequestDetails({ detail }: { detail: Detail }) {
@@ -240,7 +254,18 @@ function RequestDetails({ detail }: { detail: Detail }) {
         <dt>Создана</dt>
         <dd>{date(detail.createdAt)}</dd>
         <dt>{dueKinds[detail.dueKind]}</dt>
-        <dd>{date(detail.effectiveDueAt)}</dd>
+        <dd>
+          {date(detail.effectiveDueAt)}
+          {hasExpiredProposal(detail) && " · Предложение истекло"}
+        </dd>
+        {detail.initialPromisedDueAt && (
+          <>
+            <dt>Запрошенный срок</dt>
+            <dd>{date(detail.requestedDueAt)}</dd>
+            <dt>Первый подтверждённый срок</dt>
+            <dd>{date(detail.initialPromisedDueAt)}</dd>
+          </>
+        )}
         {detail.terminalAt && (
           <>
             <dt>
@@ -256,6 +281,13 @@ function RequestDetails({ detail }: { detail: Detail }) {
         <dd>{date(detail.asOf)}</dd>
       </dl>
       <RequestAttention row={detail} />
+      {detail.proposal?.status === "PENDING" && (
+        <section aria-labelledby="request-deadline-proposal">
+          <h3 id="request-deadline-proposal">Предложение срока</h3>
+          <p>Предлагаемая дата {date(detail.proposal.proposedDueAt)}</p>
+          <p className="request-description">{detail.proposal.reason}</p>
+        </section>
+      )}
       {detail.refusalReason && (
         <section aria-labelledby="request-refusal">
           <h3 id="request-refusal">Причина отказа</h3>
@@ -414,7 +446,27 @@ const eventNames = {
   RETURNED: "Результат возвращён",
   ACCEPTED: "Результат принят",
   REFUSED: "В заявке отказано",
+  DUE_CONFIRMED: "Запрошенный срок подтверждён",
+  DUE_PROPOSED: "Предложен новый срок",
+  DUE_APPROVED: "Новый срок согласован",
+  DUE_REJECTED: "Предложение срока отклонено",
 };
+
+function ProposalClosed({
+  status,
+  at,
+}: {
+  status?: "EXPIRED" | "SUPERSEDED";
+  at?: string;
+}) {
+  if (!status || !at) return null;
+  return (
+    <span>
+      {status === "EXPIRED" ? "Предложение истекло" : "Предложение закрыто"} ·{" "}
+      {date(at)}
+    </span>
+  );
+}
 
 function HistoryDetails({ event }: { event: RequestEvent }) {
   switch (event.type) {
@@ -441,6 +493,10 @@ function HistoryDetails({ event }: { event: RequestEvent }) {
         <>
           <span>Ревизия {event.details.revisionNumber}</span>
           <span className="request-description">{event.details.text}</span>
+          <ProposalClosed
+            status={event.details.closedProposalStatus}
+            at={event.details.closedProposalAt}
+          />
         </>
       );
     case "RETURNED":
@@ -452,13 +508,66 @@ function HistoryDetails({ event }: { event: RequestEvent }) {
       return (
         <>
           {event.type === "REFUSED" && (
-            <span className="request-description">{event.details.reason}</span>
+            <>
+              <span className="request-description">
+                {event.details.reason}
+              </span>
+              <ProposalClosed
+                status={event.details.closedProposalStatus}
+                at={event.details.closedProposalAt}
+              />
+            </>
           )}
           <span>
             {event.details.terminalLate ? "С опозданием" : "В срок"} ·{" "}
             {dueKinds[event.details.dueKind]}{" "}
             {date(event.details.effectiveDueAt)}
           </span>
+        </>
+      );
+    case "DUE_CONFIRMED":
+      return (
+        <>
+          <span>{date(event.details.newDueAt)}</span>
+          <ProposalClosed
+            status={event.details.closedProposalStatus}
+            at={event.details.closedProposalAt}
+          />
+        </>
+      );
+    case "DUE_PROPOSED":
+    case "DUE_REJECTED":
+      return (
+        <>
+          <span>Предложенный срок {date(event.details.proposedDueAt)}</span>
+          {event.type === "DUE_REJECTED" && (
+            <span>Предложил: {event.details.proposedByName}</span>
+          )}
+          <span className="request-description">{event.details.reason}</span>
+          {event.type === "DUE_PROPOSED" && (
+            <ProposalClosed
+              status={event.details.closedProposalStatus}
+              at={event.details.closedProposalAt}
+            />
+          )}
+        </>
+      );
+    case "DUE_APPROVED":
+      return (
+        <>
+          <span>
+            {dueKinds[event.details.previousDueKind]}{" "}
+            {date(event.details.previousDueAt)}
+          </span>
+          <span>Новый согласованный срок {date(event.details.newDueAt)}</span>
+          <span>Предложил: {event.details.proposedByName}</span>
+          <span className="request-description">{event.details.reason}</span>
+          {event.details.overdueFrom && event.details.overdueUntil && (
+            <span>
+              Период просрочки с {date(event.details.overdueFrom)} по{" "}
+              {date(event.details.overdueUntil)}
+            </span>
+          )}
         </>
       );
   }

@@ -37,11 +37,42 @@ export type RequestCommand =
       input: { expectedVersion: number; resultId: string; reason: string };
     }
   | { action: "refuse"; input: { expectedVersion: number; reason: string } }
+  | { action: "confirm_requested_due"; input: { expectedVersion: number } }
+  | {
+      action: "propose_due";
+      input: { expectedVersion: number; proposedDueAt: string; reason: string };
+    }
+  | {
+      action: "approve_due" | "reject_due";
+      input: { expectedVersion: number; proposalId: string };
+    }
   | {
       action: "comment";
       input: { text: string; visibility: CommentVisibility };
     };
 export type RequestAction = RequestCommand["action"];
+type ProposalStatus =
+  | "PENDING"
+  | "APPROVED"
+  | "REJECTED"
+  | "EXPIRED"
+  | "SUPERSEDED";
+type ProposalClosure = {
+  closedProposalId?: string;
+  closedProposalStatus?: "EXPIRED" | "SUPERSEDED";
+  closedProposalAt?: string;
+};
+type DueChange = {
+  previousDueAt: string;
+  newDueAt: string;
+  previousDueKind: Row["dueKind"];
+};
+type DueOffer = {
+  proposalId: string;
+  previousDueAt: string;
+  proposedDueAt: string;
+  reason: string;
+};
 export type RequestEvent = {
   id: string;
   at: string;
@@ -58,7 +89,11 @@ export type RequestEvent = {
     }
   | {
       type: "RESULT_SUBMITTED";
-      details: { resultId: string; revisionNumber: number; text: string };
+      details: {
+        resultId: string;
+        revisionNumber: number;
+        text: string;
+      } & ProposalClosure;
     }
   | { type: "RETURNED"; details: { resultId: string; reason: string } }
   | {
@@ -78,6 +113,19 @@ export type RequestEvent = {
         effectiveDueAt: string;
         dueKind: Row["dueKind"];
         terminalLate: boolean;
+      } & ProposalClosure;
+    }
+  | { type: "DUE_CONFIRMED"; details: DueChange & ProposalClosure }
+  | { type: "DUE_PROPOSED"; details: DueOffer & ProposalClosure }
+  | { type: "DUE_REJECTED"; details: DueOffer & { proposedByName: string } }
+  | {
+      type: "DUE_APPROVED";
+      details: DueChange & {
+        proposalId: string;
+        reason: string;
+        proposedByName: string;
+        overdueFrom?: string;
+        overdueUntil?: string;
       };
     }
   | {
@@ -129,6 +177,8 @@ export type Row = {
       | "ANSWER_CLARIFICATION"
       | "REVIEW_RESULT"
       | "ACCEPTANCE_OVER_24H"
+      | "REVIEW_DUE_PROPOSAL"
+      | "PROPOSAL_EXPIRED"
       | "OPEN_LATE";
     since: string;
   }[];
@@ -140,10 +190,16 @@ type DetailFields = {
   description: string;
   version: number;
   requestedDueAt: string;
-  initialPromisedDueAt: null;
-  currentDueAt: null;
+  initialPromisedDueAt: string | null;
+  currentDueAt: string | null;
   result: { id: string; text: string; submittedAt: string } | null;
-  proposal: null;
+  proposal: {
+    id: string;
+    status: ProposalStatus;
+    proposedDueAt: string;
+    reason: string;
+    proposedAt: string;
+  } | null;
   terminalAt: string | null;
   refusalReason: string | null;
   contacts: { author: Contact; assignee: Contact | null; service: Contact };
@@ -218,7 +274,7 @@ async function postAction(
     typeof result.eventId !== "string" ||
     !isUuid(result.eventId) ||
     typeof result.replayed !== "boolean" ||
-    (action === "comment" &&
+    ((action === "comment" || action === "propose_due") &&
       (typeof result.entityId !== "string" || !isUuid(result.entityId)))
   ) {
     throw new Error("Сервер вернул нечитаемый результат отправки.");
