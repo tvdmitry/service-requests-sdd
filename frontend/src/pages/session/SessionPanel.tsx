@@ -196,6 +196,9 @@ export function SessionPanel() {
           </button>
           <nav className="request-nav" aria-label="Заявки">
             <Link to="/requests">{requestListTitle(account.role)}</Link>
+            {account.role === "ORG_MANAGER" && (
+              <Link to="/reports/overview">Сводка</Link>
+            )}
             {account.role === "REQUESTER" && (
               <Link to="/requests/new">Создать заявку</Link>
             )}

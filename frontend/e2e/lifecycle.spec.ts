@@ -68,6 +68,166 @@ function button(page: Page, name: string) {
   return page.getByRole("button", { name, exact: true });
 }
 
+test("opens full read-only discussion from all overview views", async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(45_000);
+  const late = await createRequest(request, true, 8_000);
+  const onTime = await createRequest(request);
+  const open = await createRequest(request);
+  async function post(
+    id: string,
+    endpoint: string,
+    data: Record<string, unknown>,
+    expectedStatus = 200,
+  ) {
+    const csrf = await (await request.get("/api/auth/csrf")).json();
+    const response = await request.post(`/api/requests/${id}/${endpoint}`, {
+      headers: { "X-CSRF-Token": csrf.token, "Idempotency-Key": randomUUID() },
+      data,
+    });
+    expect(response.status()).toBe(expectedStatus);
+    return response.json();
+  }
+  for (const [id, manager] of [
+    [open, "manager.it"],
+    [onTime, "manager.it"],
+    [late, "manager.transport"],
+  ] as const) {
+    await loginApi(request, manager);
+    await post(
+      id,
+      "comments",
+      { text: `Публичное обсуждение ${id}`, visibility: "PUBLIC" },
+      201,
+    );
+    await post(
+      id,
+      "comments",
+      { text: `Внутреннее обсуждение ${id}`, visibility: "INTERNAL" },
+      201,
+    );
+  }
+  await expect
+    .poll(
+      async () =>
+        (await (await request.get("/api/requests/" + late)).json()).openLate,
+      { timeout: 15_000 },
+    )
+    .toBe(true);
+  await post(late, "actions/refuse", {
+    expectedVersion: 1,
+    reason: "Поздний отказ",
+  });
+  await loginApi(request, "manager.it");
+  await post(onTime, "actions/assign", {
+    expectedVersion: 1,
+    assigneeId: firstExecutor,
+  });
+  const result = await post(onTime, "actions/submit_result", {
+    expectedVersion: 2,
+    text: "Доступ восстановлен.",
+  });
+  await loginApi(request, "requester");
+  await post(onTime, "actions/accept", {
+    expectedVersion: 3,
+    resultId: result.entityId,
+  });
+
+  await page.goto("/");
+  await signIn(page, "org.manager");
+  await page.getByRole("link", { name: "Сводка", exact: true }).click();
+  const row = (id: string) => page.locator(`a[href="/requests/${id}"]`);
+  const history = page.getByRole("region", { name: "История заявки" });
+  async function checkDiscussion(id: string) {
+    await row(id).focus();
+    await page.keyboard.press("Enter");
+    await expect(history.getByText(`Публичное обсуждение ${id}`)).toBeVisible();
+    await expect(
+      history.getByText(`Внутреннее обсуждение ${id}`),
+    ).toBeVisible();
+    await expect(page.getByText("Режим чтения", { exact: true })).toBeVisible();
+    await expect(button(page, "Отправить комментарий")).toHaveCount(0);
+    await expect(button(page, "Назначить исполнителя")).toHaveCount(0);
+    await page.goBack();
+  }
+  await checkDiscussion(open);
+  await page.getByLabel("Режим сводки").selectOption("LATE_COMPLETED");
+  await expect(row(late)).toBeVisible();
+  await expect(row(onTime)).toHaveCount(0);
+  await checkDiscussion(late);
+  await page.getByLabel("Режим сводки").selectOption("COMPLETED");
+  await page.getByLabel("Исход").selectOption("ACCEPTED");
+  await page.getByLabel("Услуга").selectOption("IT_SUPPORT");
+  await expect(row(onTime)).toBeVisible();
+  await expect(row(late)).toHaveCount(0);
+  await row(onTime)
+    .locator("..")
+    .getByRole("button", { name: "Только проект «Технический форум»" })
+    .click();
+  await expect(page.getByLabel("Проект", { exact: true })).toHaveValue(
+    "00000000-0000-4000-8000-000000000101",
+  );
+  await checkDiscussion(onTime);
+  await expect(page.getByLabel("Исход")).toHaveValue("ACCEPTED");
+});
+
+test("shows overview loading, recovery, empty filters and access errors", async ({
+  page,
+}) => {
+  let releaseRequest = () => {};
+  const pending = new Promise<void>((resolve) => {
+    releaseRequest = resolve;
+  });
+  const overview = "**/api/reports/overview*";
+  await page.route(
+    overview,
+    async (route) => {
+      await pending;
+      await route.fulfill({
+        status: 503,
+        json: { message: "Сводка временно недоступна." },
+      });
+    },
+    { times: 1 },
+  );
+  await page.goto("/reports/overview");
+  await signIn(page, "org.manager");
+  try {
+    await expect(page.getByText("Загружаем сводку…")).toBeVisible();
+  } finally {
+    releaseRequest();
+  }
+  await expect(page.getByRole("alert")).toHaveText(
+    "Сводка временно недоступна.",
+  );
+  await button(page, "Обновить сводку").click();
+  await expect(page.getByText("Время среза")).toBeVisible();
+  await page.getByLabel("Проект", { exact: true }).fill("неверный ID");
+  await button(page, "Применить фильтры").click();
+  await expect(page.getByLabel("Проект", { exact: true })).toHaveAttribute(
+    "aria-invalid",
+    "true",
+  );
+  await page.getByLabel("Проект", { exact: true }).fill(randomUUID());
+  await button(page, "Применить фильтры").click();
+  await expect(
+    page.getByText("По выбранным фильтрам заявок нет."),
+  ).toBeVisible();
+  await expect(page.getByText("Нет данных", { exact: true })).toBeVisible();
+  await page.context().clearCookies();
+  await button(page, "Обновить сводку").click();
+  await expect(page.getByRole("alert")).toHaveText(
+    "Сеанс завершён. Войдите снова.",
+  );
+  await signIn(page, "requester");
+  await expect(page.getByRole("alert")).toHaveText("Доступ запрещён.");
+  await expect(
+    page.getByRole("link", { name: "Сводка", exact: true }),
+  ).toHaveCount(0);
+});
+
 test("agrees a transport deadline and replays the original proposal after reload", async ({
   page,
   request,

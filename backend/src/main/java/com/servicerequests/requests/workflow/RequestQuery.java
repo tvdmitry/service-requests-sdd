@@ -7,6 +7,7 @@ import org.springframework.util.MultiValueMap;
 
 record RequestQuery(
     int page, int size, UUID project, String service, String status, Boolean openLate) {
+  private static final Set<String> TERMINAL_STATUSES = Set.of("ACCEPTED", "REFUSED");
   private static final Set<String> STATUSES =
       Set.of(
           "NEW",
@@ -18,6 +19,29 @@ record RequestQuery(
 
   static RequestQuery list(MultiValueMap<String, String> values) {
     validateKeys(values, Set.of("page", "size", "projectId", "serviceCode", "status", "openLate"));
+    return filters(values);
+  }
+
+  static Overview overview(MultiValueMap<String, String> values) {
+    validateKeys(
+        values, Set.of("view", "page", "size", "projectId", "serviceCode", "status", "openLate"));
+    String mode = values.getFirst("view");
+    View view;
+    try {
+      view = mode == null ? View.OPEN : View.valueOf(mode);
+    } catch (IllegalArgumentException unknown) {
+      throw invalid("view");
+    }
+    if (view != View.OPEN && values.containsKey("openLate")) throw invalid("openLate");
+    RequestQuery query = filters(values);
+    if (query.status() != null
+        && TERMINAL_STATUSES.contains(query.status()) == (view == View.OPEN)) {
+      throw invalid("status");
+    }
+    return new Overview(view, query);
+  }
+
+  private static RequestQuery filters(MultiValueMap<String, String> values) {
     String project = values.getFirst("projectId");
     String service = values.getFirst("serviceCode");
     String status = values.getFirst("status");
@@ -82,4 +106,12 @@ record RequestQuery(
   private static ApiProblem invalid(String field) {
     return ApiProblem.validation(field, "Недопустимый параметр.");
   }
+
+  enum View {
+    OPEN,
+    LATE_COMPLETED,
+    COMPLETED
+  }
+
+  record Overview(View view, RequestQuery rows) {}
 }

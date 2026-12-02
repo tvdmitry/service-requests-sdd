@@ -203,3 +203,30 @@ button:disabled {
 .request-history span {
   display: block;
 }
+
+.overview-filters,
+.overview-project {
+  display: grid;
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+}
+
+.overview-filters {
+  grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr));
+  align-items: start;
+}
+
+.overview-project {
+  grid-column: 1 / -1;
+  justify-items: start;
+}
+
+.overview-project .request-field {
+  width: 100%;
+}
+
+.overview-project-button {
+  justify-self: start;
+  color: var(--accent);
+  background: var(--page);
+}

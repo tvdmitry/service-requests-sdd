@@ -18,6 +18,8 @@ import org.springframework.stereotype.Repository;
 
 @Repository
 class RequestStore {
+  static final String OPEN = "r.terminal_at IS NULL";
+  static final String DUE_PASSED = "coalesce(r.current_due_at, r.requested_due_at) < :asOf";
   private static final String FROM_REQUESTS =
       """
       FROM requests r
@@ -398,17 +400,28 @@ class RequestStore {
   }
 
   RequestViews.Page<RequestViews.Row> list(Account actor, RequestQuery query, Instant asOf) {
+    return page(actor, query, asOf, null);
+  }
+
+  RequestViews.Page<RequestViews.Row> overviewRows(
+      Account actor, RequestQuery.Overview query, Instant asOf) {
+    return page(actor, query.rows(), asOf, query.view());
+  }
+
+  private RequestViews.Page<RequestViews.Row> page(
+      Account actor, RequestQuery query, Instant asOf, RequestQuery.View view) {
     var params = new LinkedHashMap<String, Object>();
     var where = new StringBuilder(" WHERE ").append(scope(actor, params));
-    filter(where, params, "r.project_id", "project", query.project());
-    filter(where, params, "s.code", "serviceCode", query.service());
+    filterProjectAndService(where, params, query);
     filter(where, params, "r.status", "status", query.status());
+    if (view == RequestQuery.View.OPEN || query.openLate() != null) {
+      where.append(" AND ").append(OPEN);
+    } else if (view != null) {
+      where.append(" AND r.terminal_at IS NOT NULL");
+      if (view == RequestQuery.View.LATE_COMPLETED) where.append(" AND r.terminal_late");
+    }
     if (query.openLate() != null) {
-      where.append(" AND r.terminal_at IS NULL");
-      where.append(
-          query.openLate()
-              ? " AND coalesce(r.current_due_at, r.requested_due_at) < :asOf"
-              : " AND coalesce(r.current_due_at, r.requested_due_at) >= :asOf");
+      where.append(query.openLate() ? " AND (" : " AND NOT (").append(DUE_PASSED).append(")");
       params.put("asOf", databaseTime(asOf));
     }
     long total =
@@ -427,6 +440,12 @@ class RequestStore {
             .query((row, index) -> snapshot(row, index).row(actor, asOf))
             .list();
     return new RequestViews.Page<>(items, query.page(), query.size(), total);
+  }
+
+  static void filterProjectAndService(
+      StringBuilder where, Map<String, Object> params, RequestQuery query) {
+    filter(where, params, "r.project_id", "project", query.project());
+    filter(where, params, "s.code", "serviceCode", query.service());
   }
 
   RequestViews.Page<RequestViews.Event> history(Account viewer, UUID id, RequestQuery query) {

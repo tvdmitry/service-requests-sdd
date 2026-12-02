@@ -47,6 +47,7 @@ class SecurityConfiguration {
     "/index.html",
     "/requests",
     "/requests/{page}",
+    "/reports/overview",
     "/assets/**",
     "/actuator/health/liveness",
     "/actuator/health/readiness",
@@ -86,6 +87,8 @@ class SecurityConfiguration {
                     .hasRole(Account.Role.REQUESTER.name())
                     .requestMatchers(HttpMethod.GET, "/api/catalog/assignees")
                     .hasRole(Account.Role.SERVICE_MANAGER.name())
+                    .requestMatchers(HttpMethod.GET, "/api/reports/overview")
+                    .hasRole(Account.Role.ORG_MANAGER.name())
                     .requestMatchers(HttpMethod.POST, "/api/requests")
                     .hasRole(Account.Role.REQUESTER.name())
                     .requestMatchers(

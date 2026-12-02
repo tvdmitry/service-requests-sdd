@@ -18,7 +18,7 @@ const dateFormat = new Intl.DateTimeFormat("ru-RU", {
   dateStyle: "medium",
   timeStyle: "short",
 });
-const statuses = {
+export const statuses = {
   NEW: "Новая",
   IN_PROGRESS: "В работе",
   WAITING_CLARIFICATION: "На уточнении",
@@ -49,7 +49,7 @@ export function requestListTitle(role: Role) {
   return role === "SERVICE_MANAGER" ? "Очередь службы" : "Заявки";
 }
 
-function date(utc: string) {
+export function date(utc: string) {
   return <time dateTime={utc}>{dateFormat.format(new Date(utc))}</time>;
 }
 
@@ -77,32 +77,7 @@ export function RequestListPage() {
           {result.data.items.length > 0 && (
             <ul className="request-list">
               {result.data.items.map((row) => (
-                <li key={row.id}>
-                  <Link to={`/requests/${row.id}`}>{row.service.name}</Link>
-                  <span>
-                    {row.project.name} · {date(row.createdAt)}
-                  </span>
-                  <span>Ответственный: {row.responsible}</span>
-                  <span>
-                    {statuses[row.status]} · {dueKinds[row.dueKind]}{" "}
-                    {date(row.effectiveDueAt)}
-                    {hasExpiredProposal(row) && " · Предложение истекло"}
-                  </span>
-                  {row.nextAction && (
-                    <span>
-                      {row.blockedReason && `${reasons[row.blockedReason]} · `}
-                      {actions[row.nextAction.code]} ·{" "}
-                      {roleNames[row.nextAction.role]}
-                    </span>
-                  )}
-                  {row.terminalLate && (
-                    <span>
-                      {row.status === "REFUSED" ? "Отказано" : "Принята"} с
-                      опозданием
-                    </span>
-                  )}
-                  <RequestAttention row={row} />
-                </li>
+                <RequestListRow key={row.id} row={row} />
               ))}
             </ul>
           )}
@@ -134,6 +109,53 @@ export function RequestListPage() {
   );
 }
 
+export function RequestListRow({
+  row,
+  filterByProject,
+}: {
+  row: Row;
+  filterByProject?: (projectId: string) => void;
+}) {
+  return (
+    <li>
+      <Link to={`/requests/${row.id}`}>{row.service.name}</Link>
+      <span>
+        {row.project.name} · {date(row.createdAt)}
+      </span>
+      <span>Ответственный: {row.responsible}</span>
+      <span>
+        {statuses[row.status]} · {dueKinds[row.dueKind]}{" "}
+        {date(row.effectiveDueAt)}
+        {hasExpiredProposal(row) && " · Предложение истекло"}
+      </span>
+      {row.nextAction && (
+        <span>
+          {row.blockedReason && `${reasons[row.blockedReason]} · `}
+          {actions[row.nextAction.code]} · {roleNames[row.nextAction.role]}
+        </span>
+      )}
+      {row.terminalLate && (
+        <span>
+          {row.status === "REFUSED" ? "Отказано" : "Принята"} с опозданием
+        </span>
+      )}
+      {filterByProject && row.terminalLate === false && (
+        <span>Завершена в срок</span>
+      )}
+      <RequestAttention row={row} />
+      {filterByProject && (
+        <button
+          type="button"
+          className="overview-project-button"
+          onClick={() => filterByProject(row.project.id)}
+        >
+          Только проект «{row.project.name}»
+        </button>
+      )}
+    </li>
+  );
+}
+
 export function RequestDetailPage() {
   const { id } = useParams();
   if (!id || !isUuid(id)) return <p role="alert">Заявка не найдена.</p>;
@@ -156,6 +178,7 @@ function Card({ id }: { id: string }) {
   return (
     <section className="request-page">
       <h2>Карточка заявки</h2>
+      {account.role === "ORG_MANAGER" && <p>Режим чтения</p>}
       {conflict && <p role="alert">{conflict}</p>}
       {!result ? (
         <p>Загружаем карточку…</p>

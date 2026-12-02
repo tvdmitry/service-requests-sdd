@@ -229,7 +229,7 @@ export type Mutation = {
   replayed: boolean;
   request: Detail;
 };
-type Page<T> = { items: T[]; page: number; size: number; total: number };
+export type Page<T> = { items: T[]; page: number; size: number; total: number };
 
 export function isUuid(value: string) {
   return /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(value);
