@@ -6,6 +6,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.ObjectWriter;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.servicerequests.auth.access.Account;
+import com.servicerequests.auth.access.Accounts;
+import com.servicerequests.catalog.AssigneeCatalog;
 import com.servicerequests.web.ApiProblem;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -14,21 +16,34 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.authentication.AuthenticationCredentialsNotFoundException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
 class RequestWorkflow {
+  private static final String CREATE = "create";
   private final RequestStore store;
+  private final Accounts accounts;
+  private final AssigneeCatalog assignees;
   private final Clock clock;
   private final ObjectMapper json;
   private final ObjectWriter canonical;
 
-  RequestWorkflow(RequestStore store, Clock clock, ObjectMapper json) {
+  RequestWorkflow(
+      RequestStore store,
+      Accounts accounts,
+      AssigneeCatalog assignees,
+      Clock clock,
+      ObjectMapper json) {
     this.store = store;
+    this.accounts = accounts;
+    this.assignees = assignees;
     this.clock = clock;
     this.json = json;
     this.canonical = json.writer().with(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS);
@@ -53,19 +68,88 @@ class RequestWorkflow {
                     "details",
                     details)));
     var receipt = new RequestStore.Receipt(UUID.randomUUID(), UUID.randomUUID(), fingerprint);
-    if (!store.reserve(actor, key, receipt)) {
-      var committed = store.receipt(actor, key);
-      var request = store.detail(actor, committed.requestId(), true);
-      if (!store.visibleEvent(committed)) throw ApiProblem.notFound();
-      if (!fingerprint.equals(committed.fingerprint())) throw ApiProblem.idempotencyConflict();
-      return mutation(committed, actor, request, now(), true);
+    if (!store.reserve(actor, CREATE, key, receipt)) {
+      return replay(actor, CREATE, key, receipt);
     }
 
     var service = store.route(actor, input);
     var asOf = now();
     input.checkTime(asOf);
     store.insert(actor, input, receipt, service, asOf, serialize(details), correlationId);
-    return mutation(receipt, actor, store.detail(actor, receipt.requestId(), false), asOf, false);
+    return mutation(receipt, actor, store.detail(actor, receipt.requestId()), asOf, false);
+  }
+
+  @Transactional(isolation = Isolation.READ_COMMITTED)
+  public RequestViews.Mutation assignment(
+      Account actor,
+      UUID requestId,
+      RequestAssignment.Action action,
+      UUID key,
+      RequestAssignment input,
+      UUID correlationId) {
+    var receipt =
+        new RequestStore.Receipt(
+            requestId,
+            UUID.randomUUID(),
+            fingerprint(
+                serialize(
+                    Map.of(
+                        "requestId", requestId,
+                        "assigneeId", input.assigneeId(),
+                        "expectedVersion", input.expectedVersion()))));
+    if (!store.reserve(actor, action.code, key, receipt)) {
+      return replay(actor, action.code, key, receipt);
+    }
+
+    store.lock(actor, requestId);
+    var currentActor = current(actor);
+    var request = store.detail(currentActor, requestId);
+    if (currentActor.role() != Account.Role.SERVICE_MANAGER) {
+      throw new AccessDeniedException("Only a service manager can assign a request");
+    }
+    var asOf = now();
+    if (request.version() != input.expectedVersion()) throw ApiProblem.staleVersion();
+    if (!action.fromStatus.equals(request.status())) throw ApiProblem.notAllowedState();
+    if (input.assigneeId().equals(request.assigneeId())) {
+      throw ApiProblem.validation("assigneeId", "Выберите другого исполнителя.");
+    }
+    var assignee = assignees.requireForAssignment(currentActor.serviceId(), input.assigneeId());
+
+    var audit = new LinkedHashMap<String, Object>();
+    audit.put("previousAssigneeId", request.assigneeId());
+    audit.put(
+        "previousAssigneeName",
+        request.assignee() == null ? null : request.assignee().displayName());
+    audit.put("newAssigneeId", assignee.id());
+    audit.put("newAssigneeName", assignee.displayName());
+    store.assign(requestId, assignee.id());
+    store.event(currentActor, receipt, action.eventType, asOf, serialize(audit), correlationId);
+    return mutation(receipt, currentActor, store.detail(currentActor, requestId), asOf, false);
+  }
+
+  private RequestViews.Mutation replay(
+      Account actor, String operation, UUID key, RequestStore.Receipt proposed) {
+    var committed = store.receipt(actor, operation, key);
+    store.lock(actor, committed.requestId());
+    var currentActor = current(actor);
+    var request = store.detail(currentActor, committed.requestId());
+    if (!store.visibleEvent(committed)) throw ApiProblem.notFound();
+    // RG-06: the incoming target must also be readable before reporting a conflicting key.
+    if (!CREATE.equals(operation) && !proposed.requestId().equals(committed.requestId())) {
+      store.detail(currentActor, proposed.requestId());
+    }
+    if (!proposed.fingerprint().equals(committed.fingerprint()))
+      throw ApiProblem.idempotencyConflict();
+    return mutation(committed, currentActor, request, now(), true);
+  }
+
+  private Account current(Account actor) {
+    return accounts
+        .current(actor.id())
+        .orElseThrow(
+            () ->
+                new AuthenticationCredentialsNotFoundException(
+                    "The session account is no longer active"));
   }
 
   @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -75,13 +159,13 @@ class RequestWorkflow {
 
   @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
   public RequestViews.Detail detail(Account actor, UUID id) {
-    var snapshot = store.detail(actor, id, false);
+    var snapshot = store.detail(actor, id);
     return snapshot.detail(actor, now(), read(snapshot.detailsJson()));
   }
 
   @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
   public RequestViews.Page<RequestViews.Event> history(Account actor, UUID id, RequestQuery query) {
-    store.detail(actor, id, false);
+    store.detail(actor, id);
     return store.history(id, query);
   }
 

@@ -89,6 +89,11 @@ class SecurityConfiguration {
                     .requestMatchers(HttpMethod.POST, "/api/requests")
                     .hasRole(Account.Role.REQUESTER.name())
                     .requestMatchers(
+                        HttpMethod.POST,
+                        "/api/requests/{id}/actions/assign",
+                        "/api/requests/{id}/actions/reassign")
+                    .authenticated()
+                    .requestMatchers(
                         HttpMethod.GET,
                         "/api/requests",
                         "/api/requests/{id}",

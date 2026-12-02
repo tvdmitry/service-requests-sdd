@@ -53,31 +53,41 @@ class RequestController {
       @RequestHeader(HttpHeaders.CONTENT_TYPE) MediaType contentType,
       @RequestBody byte[] body,
       HttpServletRequest request) {
-    if (expectedAccount != null && !actor.id().toString().equals(expectedAccount)) {
-      throw new AccessDeniedException("The session account changed before submission");
-    }
-    UUID uuid = CreateRequest.parseId(key);
-    if (uuid.version() != 4 || uuid.variant() != 2) throw ApiProblem.badRequest();
-    var charset = contentType.getCharset();
-    if (charset != null && !UTF_8.equals(charset)) throw ApiProblem.badRequest();
-    JsonNode root;
-    try {
-      String json = UTF_8.newDecoder().decode(ByteBuffer.wrap(body)).toString();
-      root = input.readValue(json.startsWith("\ufeff") ? json.substring(1) : json);
-    } catch (IOException failure) {
-      throw ApiProblem.badRequest();
-    }
+    UUID uuid = submissionKey(actor, key, expectedAccount);
     var result =
         workflow.create(
             actor,
             uuid,
-            CreateRequest.parse(root),
+            CreateRequest.parse(readBody(contentType, body)),
             UUID.fromString(CorrelationIdFilter.id(request)));
     var response =
         result.replayed()
             ? ResponseEntity.ok()
             : ResponseEntity.created(URI.create("/api/requests/" + result.requestId()));
     return response.cacheControl(CacheControl.noStore()).body(result);
+  }
+
+  @PostMapping(
+      path = "/{id}/actions/{action:assign|reassign}",
+      consumes = MediaType.APPLICATION_JSON_VALUE)
+  ResponseEntity<RequestViews.Mutation> assignment(
+      @AuthenticationPrincipal Account actor,
+      @PathVariable String id,
+      @PathVariable String action,
+      @RequestHeader("Idempotency-Key") String key,
+      @RequestHeader(name = "X-Expected-Account", required = false) String expectedAccount,
+      @RequestHeader(HttpHeaders.CONTENT_TYPE) MediaType contentType,
+      @RequestBody byte[] body,
+      HttpServletRequest request) {
+    UUID uuid = submissionKey(actor, key, expectedAccount);
+    return noStore(
+        workflow.assignment(
+            actor,
+            CreateRequest.parseId(id),
+            RequestAssignment.Action.fromPath(action),
+            uuid,
+            RequestAssignment.parse(readBody(contentType, body)),
+            UUID.fromString(CorrelationIdFilter.id(request))));
   }
 
   @GetMapping
@@ -98,6 +108,26 @@ class RequestController {
       @PathVariable String id,
       @RequestParam MultiValueMap<String, String> query) {
     return noStore(workflow.history(actor, CreateRequest.parseId(id), RequestQuery.history(query)));
+  }
+
+  private JsonNode readBody(MediaType contentType, byte[] body) {
+    var charset = contentType.getCharset();
+    if (charset != null && !UTF_8.equals(charset)) throw ApiProblem.badRequest();
+    try {
+      String json = UTF_8.newDecoder().decode(ByteBuffer.wrap(body)).toString();
+      return input.readValue(json.startsWith("\ufeff") ? json.substring(1) : json);
+    } catch (IOException failure) {
+      throw ApiProblem.badRequest();
+    }
+  }
+
+  private static UUID submissionKey(Account actor, String key, String expectedAccount) {
+    if (expectedAccount != null && !actor.id().toString().equals(expectedAccount)) {
+      throw new AccessDeniedException("The session account changed before submission");
+    }
+    UUID uuid = CreateRequest.parseId(key);
+    if (uuid.version() != 4 || uuid.variant() != 2) throw ApiProblem.badRequest();
+    return uuid;
   }
 
   private static <T> ResponseEntity<T> noStore(T value) {

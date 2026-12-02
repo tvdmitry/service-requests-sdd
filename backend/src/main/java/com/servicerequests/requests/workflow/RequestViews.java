@@ -77,11 +77,14 @@ final class RequestViews {
       Instant createdAt,
       Instant requestedDueAt,
       Contact author,
-      Contact department) {
+      Contact department,
+      UUID assigneeId,
+      Contact assignee) {
     Row row(Account viewer, Instant asOf) {
+      boolean unassigned = assigneeId == null;
       boolean late = asOf.isAfter(requestedDueAt);
       List<Attention> attention = new ArrayList<>();
-      if (viewer.role() == Account.Role.SERVICE_MANAGER) {
+      if (unassigned && viewer.role() == Account.Role.SERVICE_MANAGER) {
         attention.add(new Attention("ASSIGN", CreateRequest.timestamp(createdAt)));
       }
       if (late) {
@@ -93,15 +96,17 @@ final class RequestViews {
           project,
           service,
           status,
-          department.displayName(),
+          unassigned ? department.displayName() : assignee.displayName(),
           CreateRequest.timestamp(createdAt),
           CreateRequest.timestamp(requestedDueAt),
           "REQUESTED",
           late,
           null,
           false,
-          new NextAction("ASSIGN", Account.Role.SERVICE_MANAGER),
-          "UNASSIGNED",
+          unassigned
+              ? new NextAction("ASSIGN", Account.Role.SERVICE_MANAGER)
+              : new NextAction("PERFORM_WORK", Account.Role.EXECUTOR),
+          unassigned ? "UNASSIGNED" : null,
           List.copyOf(attention));
     }
 
@@ -122,9 +127,11 @@ final class RequestViews {
           null,
           null,
           null,
-          new Contacts(author, null, department),
+          new Contacts(author, assignee, department),
           duration,
-          List.of());
+          viewer.role() == Account.Role.SERVICE_MANAGER
+              ? List.of(assigneeId == null ? "assign" : "reassign")
+              : List.of());
     }
   }
 }

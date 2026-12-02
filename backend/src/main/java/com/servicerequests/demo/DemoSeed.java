@@ -21,18 +21,25 @@ public class DemoSeed {
 
   @Transactional
   public boolean load() {
+    boolean catalogInstalled = install("access-catalog-v1", "demo/access-catalog.sql");
+    boolean assignmentInstalled = install("assignment-v1", "demo/assignment.sql");
+    return catalogInstalled || assignmentInstalled;
+  }
+
+  private boolean install(String name, String resource) {
     int inserted =
         jdbc.sql(
                 """
-                INSERT INTO demo_seed_sets(name) VALUES ('access-catalog-v1')
+                INSERT INTO demo_seed_sets(name) VALUES (:name)
                 ON CONFLICT DO NOTHING
                 """)
+            .param("name", name)
             .update();
     if (inserted == 0) {
       return false;
     }
 
-    var data = new ResourceDatabasePopulator(new ClassPathResource("demo/access-catalog.sql"));
+    var data = new ResourceDatabasePopulator(new ClassPathResource(resource));
     data.setSqlScriptEncoding("UTF-8");
     data.execute(database);
     return true;

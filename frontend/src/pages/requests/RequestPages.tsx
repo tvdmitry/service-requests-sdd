@@ -8,6 +8,7 @@ import {
   type Row,
 } from "../../shared/api/requests";
 import { roleNames, type Role } from "../../shared/api/session";
+import { AssignmentForm } from "./AssignmentForm";
 import { issueTypes } from "./requestForm";
 import { useRequestResource, useRequestSession } from "./useRequestResource";
 
@@ -15,13 +16,17 @@ const dateFormat = new Intl.DateTimeFormat("ru-RU", {
   dateStyle: "medium",
   timeStyle: "short",
 });
-const statuses = { NEW: "Новая" };
-const actions = { ASSIGN: "Назначить исполнителя" };
+const statuses = { NEW: "Новая", IN_PROGRESS: "В работе" };
+const actions = {
+  ASSIGN: "Назначить исполнителя",
+  PERFORM_WORK: "Выполнить заявку",
+};
 const reasons = { UNASSIGNED: "Без назначения" };
 const dueKinds = { REQUESTED: "Запрошенный срок" };
 
 export function requestListTitle(role: Role) {
   if (role === "REQUESTER") return "Мои заявки";
+  if (role === "EXECUTOR") return "Назначенные мне";
   return role === "SERVICE_MANAGER" ? "Очередь службы" : "Заявки";
 }
 
@@ -64,7 +69,7 @@ export function RequestListPage() {
                     {date(row.effectiveDueAt)}
                   </span>
                   <span>
-                    {reasons[row.blockedReason]} ·{" "}
+                    {row.blockedReason && `${reasons[row.blockedReason]} · `}
                     {actions[row.nextAction.code]}
                   </span>
                   <RequestAttention row={row} />
@@ -103,26 +108,45 @@ export function RequestListPage() {
 export function RequestDetailPage() {
   const { id } = useParams();
   if (!id || !isUuid(id)) return <p role="alert">Заявка не найдена.</p>;
-  return <Card id={id} />;
+  const requestId = id.toLowerCase();
+  return <Card key={requestId} id={requestId} />;
 }
 
 function Card({ id }: { id: string }) {
+  const [conflict, setConflict] = useState("");
   const load = useCallback(
     (signal: AbortSignal) => requestsApi.detail(id, signal),
     [id],
   );
   const { result, reload } = useRequestResource(load);
+  function refresh(message = "") {
+    setConflict(message);
+    reload();
+  }
   return (
     <section className="request-page">
       <h2>Карточка заявки</h2>
+      {conflict && <p role="alert">{conflict}</p>}
       {!result ? (
         <p>Загружаем карточку…</p>
       ) : "error" in result ? (
         <p role="alert">{errorMessage(result.error)}</p>
       ) : (
-        <RequestDetails detail={result.data} />
+        <>
+          <RequestDetails detail={result.data} />
+          {result.data.availableActions.map((action) => (
+            <AssignmentForm
+              key={action}
+              action={action}
+              id={id}
+              version={result.data.version}
+              onRefresh={refresh}
+            />
+          ))}
+          <RequestHistory id={id} />
+        </>
       )}
-      <button type="button" disabled={!result} onClick={reload}>
+      <button type="button" disabled={!result} onClick={() => refresh()}>
         Обновить карточку
       </button>
     </section>
@@ -155,8 +179,12 @@ function RequestDetails({ detail }: { detail: Detail }) {
         <dd>{statuses[detail.status]}</dd>
         <dt>Ответственный</dt>
         <dd>{detail.responsible}</dd>
-        <dt>Причина ожидания</dt>
-        <dd>{reasons[detail.blockedReason]}</dd>
+        {detail.blockedReason && (
+          <>
+            <dt>Причина ожидания</dt>
+            <dd>{reasons[detail.blockedReason]}</dd>
+          </>
+        )}
         <dt>Следующий шаг</dt>
         <dd>
           <span>{actions[detail.nextAction.code]}</span>
@@ -203,6 +231,15 @@ function RequestDetails({ detail }: { detail: Detail }) {
         <dd>
           {detail.contacts.author.displayName} · {detail.contacts.author.email}
         </dd>
+        {detail.contacts.assignee && (
+          <>
+            <dt>Исполнитель</dt>
+            <dd>
+              {detail.contacts.assignee.displayName} ·{" "}
+              {detail.contacts.assignee.email}
+            </dd>
+          </>
+        )}
         <dt>Служба</dt>
         <dd>
           {detail.contacts.service.displayName} ·{" "}
@@ -229,3 +266,82 @@ function RequestDetails({ detail }: { detail: Detail }) {
 function duration(ms: number) {
   return `${Math.floor(ms / 3_600_000)} ч ${Math.floor(ms / 60_000) % 60} мин`;
 }
+
+function RequestHistory({ id }: { id: string }) {
+  const [page, setPage] = useState(0);
+  const load = useCallback(
+    (signal: AbortSignal) => requestsApi.history(id, page, signal),
+    [id, page],
+  );
+  const { result, reload } = useRequestResource(load);
+  return (
+    <section aria-labelledby="request-history">
+      <h3 id="request-history">История заявки</h3>
+      {!result ? (
+        <p role="status">Загружаем историю…</p>
+      ) : "error" in result ? (
+        <>
+          <p role="alert">{errorMessage(result.error)}</p>
+          <button type="button" onClick={reload}>
+            Обновить историю
+          </button>
+        </>
+      ) : (
+        <>
+          {result.data.items.length === 0 ? (
+            <p>На этой странице нет событий.</p>
+          ) : (
+            <ol className="request-history">
+              {result.data.items.map((event) => (
+                <li key={event.id}>
+                  <strong>{eventNames[event.type]}</strong>
+                  <span>
+                    {date(event.at)} · {event.actorName}
+                  </span>
+                  {event.type !== "CREATED" && (
+                    <>
+                      {event.details.previousAssigneeName && (
+                        <span>
+                          Прежний исполнитель:{" "}
+                          {event.details.previousAssigneeName}
+                        </span>
+                      )}
+                      <span>
+                        Новый исполнитель: {event.details.newAssigneeName}
+                      </span>
+                    </>
+                  )}
+                </li>
+              ))}
+            </ol>
+          )}
+          {(page > 0 || result.data.total > result.data.size) && (
+            <nav className="request-nav" aria-label="Страницы истории">
+              <button
+                type="button"
+                disabled={page === 0}
+                onClick={() => setPage(page - 1)}
+              >
+                Назад
+              </button>
+              <span>Страница {page + 1}</span>
+              <button
+                type="button"
+                disabled={(page + 1) * result.data.size >= result.data.total}
+                onClick={() => setPage(page + 1)}
+              >
+                Далее
+              </button>
+            </nav>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
+const eventNames = {
+  CREATED: "Заявка создана",
+  ASSIGNED: "Назначен исполнитель",
+  REASSIGNED: "Исполнитель изменён",
+};

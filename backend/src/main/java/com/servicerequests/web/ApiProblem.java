@@ -30,7 +30,19 @@ public final class ApiProblem extends RuntimeException {
     return new ApiProblem(
         HttpStatus.CONFLICT,
         "IDEMPOTENCY_CONFLICT",
-        "Ключ отправки уже связан с другой заявкой.",
+        "Ключ отправки уже связан с другим запросом.",
+        null);
+  }
+
+  public static ApiProblem staleVersion() {
+    return new ApiProblem(HttpStatus.CONFLICT, "STALE_VERSION", "Заявка была изменена.", null);
+  }
+
+  public static ApiProblem notAllowedState() {
+    return new ApiProblem(
+        HttpStatus.CONFLICT,
+        "NOT_ALLOWED_STATE",
+        "Действие недоступно в текущем состоянии заявки.",
         null);
   }
 

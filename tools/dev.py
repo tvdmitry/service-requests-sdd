@@ -7,6 +7,8 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from urllib.error import URLError
+from urllib.request import HTTPCookieProcessor, ProxyHandler, Request, build_opener
 from uuid import uuid4
 
 
@@ -84,20 +86,86 @@ def request_snapshot(compose):
         [
             *compose, "exec", "-T", "db", "psql", "-XAt", "-v", "ON_ERROR_STOP=1",
             "-U", "service_requests", "-d", "service_requests", "-c",
-            "SELECT count(*) || ':' || md5(string_agg("
+            "SELECT count(*) FILTER (WHERE i.operation = 'create') || ':' || "
+            "count(*) FILTER (WHERE i.operation = 'assign') || ':' || "
+            "count(*) FILTER (WHERE i.operation = 'reassign') || ':' || md5(string_agg("
             "(to_jsonb(r) || jsonb_build_object('event', to_jsonb(e), 'intent', to_jsonb(i)))::text,"
             "'|' ORDER BY r.id, e.id)) "
             "FROM service_requests.requests r "
             "JOIN service_requests.request_events e ON e.request_id = r.id "
-            "JOIN service_requests.idempotency_records i ON i.request_id = r.id AND i.event_id = e.id "
-            "WHERE i.operation = 'create'",
+            "JOIN service_requests.idempotency_records i ON i.request_id = r.id AND i.event_id = e.id",
         ],
         capture=True,
     )
-    count, _, digest = snapshot.partition(":")
-    if not digest or int(count) < 2:
-        raise RuntimeError("The two request creation flows did not persist their data")
+    counts, _, digest = snapshot.rpartition(":")
+    if not digest:
+        raise RuntimeError("The workflow did not persist request and audit records")
+    created, assigned, reassigned = map(int, counts.split(":"))
+    if created < 2:
+        raise RuntimeError("Creation and assignment flows did not persist their data")
+    if assigned < 1 or reassigned < 1:
+        raise RuntimeError("Assignment or reassignment did not persist its data")
     return snapshot
+
+
+def assignment_before_restart(compose):
+    stored = run(
+        [
+            *compose, "exec", "-T", "db", "psql", "-XAt", "-v", "ON_ERROR_STOP=1",
+            "-U", "service_requests", "-d", "service_requests", "-c",
+            "SELECT r.id, i.key, i.event_id, e.details ->> 'newAssigneeId', r.version "
+            "FROM service_requests.idempotency_records i "
+            "JOIN service_requests.request_events e ON i.event_id = e.id "
+            "JOIN service_requests.requests r ON i.request_id = r.id "
+            "JOIN service_requests.users u ON i.actor_id = u.id "
+            "WHERE i.operation = 'assign' AND u.username = 'manager.it' AND r.version > 2 "
+            "ORDER BY e.sequence_no LIMIT 1",
+        ],
+        capture=True,
+    )
+    expected = stored.split("|")
+    if len(expected) != 5:
+        raise RuntimeError("No demo assignment followed by reassignment for the restart check")
+    return expected
+
+
+def verify_assignment_replay(compose, expected):
+    request_id, key, event_id, assignee, current_version = expected
+    address = run([*compose, "port", "app", "8080"], capture=True)
+    if not address.startswith("127.0.0.1:"):
+        raise RuntimeError("The isolated app has no loopback address")
+    browser = build_opener(ProxyHandler({}), HTTPCookieProcessor())
+
+    def api(path, body=None, headers=None):
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        headers = {"Content-Type": "application/json", **(headers or {})}
+        with browser.open(Request(f"http://{address}{path}", data, headers), timeout=10) as reply:
+            if reply.status != 200:
+                raise RuntimeError("Unexpected HTTP status during the assignment restart check")
+            return json.load(reply)
+
+    try:
+        token = api("/api/auth/csrf")["token"]
+        api(
+            "/api/auth/login",
+            {"username": "manager.it", "password": "Demo-T02-2026!"},
+            {"X-CSRF-Token": token},
+        )
+        token = api("/api/auth/csrf")["token"]
+        replay = api(
+            f"/api/requests/{request_id}/actions/assign",
+            {"assigneeId": assignee, "expectedVersion": 1},
+            {"X-CSRF-Token": token, "Idempotency-Key": key},
+        )
+    except (URLError, ValueError, KeyError) as error:
+        raise RuntimeError("Could not replay the demo assignment after restart") from error
+    if (
+        replay.get("requestId") != request_id
+        or replay.get("eventId") != event_id
+        or replay.get("replayed") is not True
+        or replay.get("request", {}).get("version") != int(current_version)
+    ):
+        raise RuntimeError("Assignment replay after restart returned a different effect or version")
 
 
 def smoke(compose):
@@ -108,6 +176,7 @@ def smoke(compose):
     seed(compose)
     service(compose, "e2e")
     requests_before = request_snapshot(compose)
+    assignment = assignment_before_restart(compose)
     run([*compose, "stop", "db"])
     verify_health(compose, "liveness", "200", "UP")
     verify_health(compose, "readiness", "503", "DOWN")
@@ -116,9 +185,10 @@ def smoke(compose):
         raise RuntimeError("The PostgreSQL container was not recreated")
     if baseline_installed_at(compose) != installed_at:
         raise RuntimeError("Flyway history changed after recreating the containers")
+    verify_assignment_replay(compose, assignment)
     if request_snapshot(compose) != requests_before:
         raise RuntimeError("Request, audit or idempotency records changed after restart")
-    print("Smoke passed: SPA, readiness, Flyway and durable request records", flush=True)
+    print("Smoke passed: SPA, readiness, Flyway, durable request and assignment records, assignment replay", flush=True)
 
 
 def verify_health(compose, endpoint, expected_code, expected_status):

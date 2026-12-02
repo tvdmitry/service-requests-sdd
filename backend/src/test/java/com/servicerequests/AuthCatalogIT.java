@@ -197,13 +197,13 @@ class AuthCatalogIT {
   @Test
   void assignmentCatalogRechecksTheManagersServiceAndEmployeeActivity() {
     Client manager = signIn("manager.it");
-    assertThat(assigneeNames(manager)).containsExactly("ИТ-исполнитель");
+    assertThat(assigneeNames(manager)).containsExactly("Второй ИТ-исполнитель", "ИТ-исполнитель");
     assertThat(assigneeNames(signIn("manager.transport")))
         .containsExactly("Исполнитель транспорта");
 
     jdbc.update("UPDATE users SET active = false WHERE username = 'executor.it'");
     try {
-      assertThat(assigneeNames(manager)).isEmpty();
+      assertThat(assigneeNames(manager)).containsExactly("Второй ИТ-исполнитель");
       assertError(
           post(LOGIN, csrf(null), loginData("executor.it", DEMO_PASSWORD)),
           HttpStatus.UNAUTHORIZED,
@@ -242,7 +242,7 @@ class AuthCatalogIT {
       assertThat(seed.load()).isFalse();
       assertThat(body(get(ME, signIn("requester").cookie())).path("displayName").asText())
           .isEqualTo("Проверка seed");
-      assertThat(jdbc.queryForObject("SELECT count(*) FROM users", Integer.class)).isEqualTo(7);
+      assertThat(jdbc.queryForObject("SELECT count(*) FROM users", Integer.class)).isEqualTo(8);
     } finally {
       jdbc.update("UPDATE users SET display_name = 'Демо-заявитель' WHERE username = 'requester'");
     }

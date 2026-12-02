@@ -53,6 +53,9 @@ class RequestCreationIT {
   private static final String ARCHIVE = "00000000-0000-4000-8000-000000000104";
   private static final String NOW = "2026-12-02T12:00:00.000Z";
   private static final String DUE = "2026-12-03T22:00:00.000Z";
+  private static final String IT_EXECUTOR = "00000000-0000-4000-8000-000000000003";
+  private static final String TRANSPORT_EXECUTOR = "00000000-0000-4000-8000-000000000004";
+  private static final String SECOND_IT_EXECUTOR = "00000000-0000-4000-8000-000000000008";
 
   @Container
   private static final PostgreSQLContainer<?> DATABASE =
@@ -500,6 +503,293 @@ class RequestCreationIT {
       jdbc.execute("DROP TRIGGER fail_create_test ON requests; DROP FUNCTION fail_create_test()");
     }
     assertThat(create(author, key, input).getStatusCode()).isEqualTo(HttpStatus.CREATED);
+  }
+
+  @Test
+  void assignmentTransfersScopeAndHistoryWithinTheService() {
+    var author = signIn("requester");
+    var manager = signIn("manager.it");
+    var originalExecutor = signIn("executor.it");
+    String id = createItForAssignment(author);
+    String path = REQUESTS + "/" + id;
+    UUID key = UUID.randomUUID();
+    int initialExecutorTotal =
+        body(get(REQUESTS + "?size=1", originalExecutor)).path("total").asInt();
+
+    var assigned = action(manager, id, "assign", key, assignment(IT_EXECUTOR, 1));
+    assertThat(assigned.getStatusCode()).isEqualTo(HttpStatus.OK);
+    assertThat(assigned.getHeaders().getCacheControl()).isEqualTo("no-store");
+    assertThat(body(assigned).at("/request/status").asText()).isEqualTo("IN_PROGRESS");
+    assertThat(body(assigned).at("/request/responsible").asText()).isEqualTo("ИТ-исполнитель");
+    assertThat(body(assigned).at("/request/version").asInt()).isEqualTo(2);
+    assertThat(body(assigned).at("/request/effectiveDueAt").asText()).isEqualTo(DUE);
+    assertThat(body(assigned).at("/request/nextAction/role").asText()).isEqualTo("EXECUTOR");
+    assertThat(body(assigned).at("/request/blockedReason").isNull()).isTrue();
+    assertThat(body(assigned).at("/request/attention").isEmpty()).isTrue();
+    assertThat(body(assigned).at("/request/availableActions/0").asText()).isEqualTo("reassign");
+    assertThat(body(assigned).at("/entityId").isNull()).isTrue();
+    assertThat(body(get(path, originalExecutor)).path("availableActions").isEmpty()).isTrue();
+    assertThat(ids(get(REQUESTS + "?status=IN_PROGRESS&size=100", originalExecutor))).contains(id);
+    assertError(
+        action(
+            originalExecutor, id, "reassign", UUID.randomUUID(), assignment(SECOND_IT_EXECUTOR, 2)),
+        HttpStatus.FORBIDDEN,
+        "FORBIDDEN");
+
+    var reassigned =
+        action(manager, id, "reassign", UUID.randomUUID(), assignment(SECOND_IT_EXECUTOR, 2));
+    assertThat(reassigned.getStatusCode()).isEqualTo(HttpStatus.OK);
+    var nextExecutor = signIn("executor.it.second");
+    assertThat(body(get(path, nextExecutor)).path("version").asInt()).isEqualTo(3);
+    assertThat(body(get(path, author)).at("/contacts/assignee/email").asText())
+        .isEqualTo("executor.it.second@demo.invalid");
+    assertError(get(path, originalExecutor), HttpStatus.NOT_FOUND, "NOT_FOUND");
+    assertError(get(path + "/history", originalExecutor), HttpStatus.NOT_FOUND, "NOT_FOUND");
+    assertError(
+        action(originalExecutor, id, "reassign", UUID.randomUUID(), assignment(IT_EXECUTOR, 3)),
+        HttpStatus.NOT_FOUND,
+        "NOT_FOUND");
+    assertThat(body(get(REQUESTS + "?size=1", originalExecutor)).path("total").asInt())
+        .isEqualTo(initialExecutorTotal);
+    assertThat(ids(get(REQUESTS + "?size=100", originalExecutor))).doesNotContain(id);
+    assertThat(ids(get(REQUESTS + "?size=100", nextExecutor))).contains(id);
+
+    var history = body(get(path + "/history?size=2", nextExecutor));
+    assertThat(history.path("total").asInt()).isEqualTo(3);
+    assertThat(history.at("/items/0/type").asText()).isEqualTo("CREATED");
+    assertThat(history.at("/items/1/id")).isEqualTo(body(assigned).path("eventId"));
+    assertThat(history.at("/items/1/type").asText()).isEqualTo("ASSIGNED");
+    assertThat(history.at("/items/1/details/previousAssigneeName").isNull()).isTrue();
+    assertThat(history.at("/items/1/details/newAssigneeName").asText()).isEqualTo("ИТ-исполнитель");
+    var last = body(get(path + "/history?page=1&size=2", nextExecutor)).at("/items/0");
+    assertThat(last.path("type").asText()).isEqualTo("REASSIGNED");
+    assertThat(last.path("id")).isEqualTo(body(reassigned).path("eventId"));
+    assertThat(last.at("/details/previousAssigneeName").asText()).isEqualTo("ИТ-исполнитель");
+    assertThat(last.at("/details/newAssigneeName").asText()).isEqualTo("Второй ИТ-исполнитель");
+    assertThat(last.path("details").size()).isEqualTo(2);
+    assertThat(last.has("correlationId")).isFalse();
+    assertThat(body(get(path + "/history?page=1&size=2", author)).at("/items/0")).isEqualTo(last);
+
+    var replay = action(manager, id, "assign", key, assignment(IT_EXECUTOR.toUpperCase(), 1));
+    assertThat(replay.getStatusCode()).isEqualTo(HttpStatus.OK);
+    assertThat(body(replay).path("replayed").asBoolean()).isTrue();
+    assertThat(body(replay).path("eventId")).isEqualTo(body(assigned).path("eventId"));
+    assertThat(body(replay).at("/request/version").asInt()).isEqualTo(3);
+    assertThat(body(replay).at("/request/responsible").asText())
+        .isEqualTo(last.at("/details/newAssigneeName").asText());
+  }
+
+  @Test
+  void assignmentValidatesRolesTargetsVersionAndIdempotencyWithoutLeakingHiddenRequests() {
+    var author = signIn("requester");
+    var manager = signIn("manager.it");
+    var wrongManager = signIn("manager.transport");
+    var org = signIn("org.manager");
+    String id = createItForAssignment(author);
+    String anotherIt = createItForAssignment(author);
+    var transport = create(author, UUID.randomUUID(), transport("Чужая очередь", 1));
+    assertThat(transport.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+    String hiddenId = body(transport).path("requestId").asText();
+    String missingId = UUID.randomUUID().toString();
+    var key = UUID.randomUUID();
+    var input = assignment(IT_EXECUTOR, 1);
+    assertError(action(wrongManager, id, "assign", key, input), HttpStatus.NOT_FOUND, "NOT_FOUND");
+    for (var reader : List.of(author, org)) {
+      assertError(action(reader, id, "assign", key, input), HttpStatus.FORBIDDEN, "FORBIDDEN");
+    }
+    assertError(
+        action(new Client(manager.cookie(), null), id, "assign", key, input),
+        HttpStatus.FORBIDDEN,
+        "CSRF_INVALID");
+    assertError(action(manager, id, "assign", null, input), HttpStatus.BAD_REQUEST, "BAD_REQUEST");
+    assertError(
+        action(manager, id, "assign", key, assignment("not-a-uuid", 1)),
+        HttpStatus.BAD_REQUEST,
+        "BAD_REQUEST");
+    assertFieldError(
+        action(manager, id, "assign", key, assignment(IT_EXECUTOR, 0)), "expectedVersion");
+    assertFieldError(
+        action(
+            manager,
+            id,
+            "assign",
+            key,
+            Map.of("assigneeId", IT_EXECUTOR, "expectedVersion", 1, "status", "IN_PROGRESS")),
+        "status");
+    assertFieldError(
+        action(manager, id, "assign", key, assignment(TRANSPORT_EXECUTOR, 1)), "assigneeId");
+    jdbc.update("UPDATE users SET active = false WHERE id = ?", UUID.fromString(IT_EXECUTOR));
+    try {
+      assertThat(body(get("/api/catalog/assignees", manager)).path("assignees").toString())
+          .doesNotContain(IT_EXECUTOR, TRANSPORT_EXECUTOR);
+      assertFieldError(action(manager, id, "assign", key, input), "assigneeId");
+    } finally {
+      jdbc.update("UPDATE users SET active = true WHERE id = ?", UUID.fromString(IT_EXECUTOR));
+    }
+    assertError(
+        action(manager, id, "reassign", key, input), HttpStatus.CONFLICT, "NOT_ALLOWED_STATE");
+    assertThat(count("SELECT count(*) FROM idempotency_records WHERE key = ?", key)).isZero();
+    assertThat(action(manager, id, "assign", key, input).getStatusCode()).isEqualTo(HttpStatus.OK);
+    for (String concealed : List.of(hiddenId, missingId)) {
+      var first = action(manager, concealed, "assign", UUID.randomUUID(), input);
+      var reused = action(manager, concealed, "assign", key, input);
+      assertError(first, HttpStatus.NOT_FOUND, "NOT_FOUND");
+      assertError(reused, HttpStatus.NOT_FOUND, "NOT_FOUND");
+      assertThat(body(reused).path("message")).isEqualTo(body(first).path("message"));
+      assertThat(body(reused).size()).isEqualTo(body(first).size());
+    }
+    assertError(
+        action(manager, anotherIt, "assign", key, input),
+        HttpStatus.CONFLICT,
+        "IDEMPOTENCY_CONFLICT");
+    assertError(
+        action(manager, id, "assign", key, assignment(SECOND_IT_EXECUTOR, 1)),
+        HttpStatus.CONFLICT,
+        "IDEMPOTENCY_CONFLICT");
+    var rejectedKey = UUID.randomUUID();
+    assertError(
+        action(manager, id, "assign", rejectedKey, input), HttpStatus.CONFLICT, "STALE_VERSION");
+    assertError(
+        action(manager, id, "assign", rejectedKey, assignment(IT_EXECUTOR, 2)),
+        HttpStatus.CONFLICT,
+        "NOT_ALLOWED_STATE");
+    assertFieldError(
+        action(manager, id, "reassign", rejectedKey, assignment(IT_EXECUTOR, 2)), "assigneeId");
+    assertThat(count("SELECT count(*) FROM idempotency_records WHERE key = ?", rejectedKey))
+        .isZero();
+    assertThat(body(get(REQUESTS + "/" + id + "/history", manager)).path("total").asInt())
+        .isEqualTo(2);
+    jdbc.update(
+        "UPDATE service_members SET service_id = (SELECT id FROM services WHERE code = 'TRANSPORT') "
+            + "WHERE user_id = (SELECT id FROM users WHERE username = 'manager.it')");
+    try {
+      assertThat(get(REQUESTS + "/" + hiddenId, manager).getStatusCode()).isEqualTo(HttpStatus.OK);
+      assertError(
+          action(manager, hiddenId, "assign", key, input), HttpStatus.NOT_FOUND, "NOT_FOUND");
+      assertError(action(manager, id, "assign", key, input), HttpStatus.NOT_FOUND, "NOT_FOUND");
+    } finally {
+      jdbc.update(
+          "UPDATE service_members SET service_id = (SELECT id FROM services WHERE code = 'IT_SUPPORT') "
+              + "WHERE user_id = (SELECT id FROM users WHERE username = 'manager.it')");
+    }
+  }
+
+  @Test
+  void assignmentSerializesRetriesAndCompetingVersionsOnPostgres() throws Exception {
+    var manager = signIn("manager.it");
+    var author = signIn("requester");
+    jdbc.execute(
+        """
+        CREATE FUNCTION wait_for_assign_test() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            PERFORM pg_advisory_xact_lock(4071);
+            RETURN NEW;
+        END;
+        $$;
+        CREATE TRIGGER wait_for_assign_test BEFORE INSERT ON request_events
+        FOR EACH ROW WHEN (NEW.type = 'ASSIGNED') EXECUTE FUNCTION wait_for_assign_test();
+        """);
+    try (var pool = Executors.newFixedThreadPool(2);
+        Connection barrier = dataSource.getConnection()) {
+      barrier.setAutoCommit(false);
+      for (boolean sameIntent : List.of(true, false)) {
+        String id = createItForAssignment(author);
+        var firstKey = UUID.randomUUID();
+        var secondKey = sameIntent ? firstKey : UUID.randomUUID();
+        var secondAssignee = sameIntent ? IT_EXECUTOR : SECOND_IT_EXECUTOR;
+        try {
+          try (var statement = barrier.createStatement()) {
+            statement.execute("SELECT pg_advisory_xact_lock(4071)");
+          }
+          var first =
+              pool.submit(
+                  () -> action(manager, id, "assign", firstKey, assignment(IT_EXECUTOR, 1)));
+          awaitWait("advisory");
+          var second =
+              pool.submit(
+                  () -> action(manager, id, "assign", secondKey, assignment(secondAssignee, 1)));
+          awaitWait("transactionid");
+          assertThat(first.isDone()).isFalse();
+          assertThat(second.isDone()).isFalse();
+          barrier.commit();
+          var original = first.get(10, TimeUnit.SECONDS);
+          var repeated = second.get(10, TimeUnit.SECONDS);
+          assertThat(original.getStatusCode()).isEqualTo(HttpStatus.OK);
+          if (sameIntent) {
+            assertThat(repeated.getStatusCode()).isEqualTo(HttpStatus.OK);
+            assertThat(body(repeated).path("replayed").asBoolean()).isTrue();
+            assertThat(body(repeated).path("eventId")).isEqualTo(body(original).path("eventId"));
+          } else {
+            assertError(repeated, HttpStatus.CONFLICT, "STALE_VERSION");
+            assertThat(count("SELECT count(*) FROM idempotency_records WHERE key = ?", secondKey))
+                .isZero();
+          }
+          assertThat(body(get(REQUESTS + "/" + id, manager)).path("version").asInt()).isEqualTo(2);
+          assertThat(body(get(REQUESTS + "/" + id + "/history", manager)).path("total").asInt())
+              .isEqualTo(2);
+        } finally {
+          barrier.rollback();
+        }
+      }
+    } finally {
+      jdbc.execute(
+          "DROP TRIGGER wait_for_assign_test ON request_events; DROP FUNCTION wait_for_assign_test()");
+    }
+  }
+
+  @Test
+  void assignmentCommitFailureRollsBackVersionAuditAndKey() {
+    var manager = signIn("manager.it");
+    String id = createItForAssignment(signIn("requester"));
+    String path = REQUESTS + "/" + id;
+    var key = UUID.randomUUID();
+    jdbc.execute(
+        """
+        CREATE FUNCTION fail_assign_test() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            RAISE EXCEPTION 'synthetic assignment commit failure';
+        END;
+        $$;
+        CREATE CONSTRAINT TRIGGER fail_assign_test AFTER INSERT ON request_events
+        DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+        WHEN (NEW.type = 'ASSIGNED') EXECUTE FUNCTION fail_assign_test();
+        """);
+    try {
+      assertError(
+          action(manager, id, "assign", key, assignment(IT_EXECUTOR, 1)),
+          HttpStatus.INTERNAL_SERVER_ERROR,
+          "INTERNAL_ERROR");
+      assertThat(body(get(path, manager)).path("version").asInt()).isEqualTo(1);
+      assertThat(body(get(path, manager)).at("/contacts/assignee").isNull()).isTrue();
+      assertThat(body(get(path + "/history", manager)).path("total").asInt()).isEqualTo(1);
+      assertThat(count("SELECT count(*) FROM idempotency_records WHERE key = ?", key)).isZero();
+    } finally {
+      jdbc.execute(
+          "DROP TRIGGER fail_assign_test ON request_events; DROP FUNCTION fail_assign_test()");
+    }
+    assertThat(action(manager, id, "assign", key, assignment(IT_EXECUTOR, 1)).getStatusCode())
+        .isEqualTo(HttpStatus.OK);
+  }
+
+  private String createItForAssignment(Client author) {
+    var created = create(author, UUID.randomUUID(), it("Назначение исполнителя"));
+    assertThat(created.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+    return body(created).path("requestId").asText();
+  }
+
+  private static Map<String, Object> assignment(String assignee, int version) {
+    return Map.of("assigneeId", assignee, "expectedVersion", version);
+  }
+
+  private ResponseEntity<JsonNode> action(
+      Client actor, String id, String action, UUID key, Map<String, Object> input) {
+    var headers = headers(actor);
+    if (key != null) headers.set("Idempotency-Key", key.toString());
+    return http.exchange(
+        REQUESTS + "/" + id + "/actions/" + action,
+        HttpMethod.POST,
+        new HttpEntity<>(input, headers),
+        JsonNode.class);
   }
 
   private void awaitWait(String event) throws InterruptedException {

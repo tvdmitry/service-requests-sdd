@@ -14,9 +14,11 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 class CatalogController {
   private final JdbcClient jdbc;
+  private final AssigneeCatalog assigneeCatalog;
 
-  CatalogController(JdbcClient jdbc) {
+  CatalogController(JdbcClient jdbc, AssigneeCatalog assigneeCatalog) {
     this.jdbc = jdbc;
+    this.assigneeCatalog = assigneeCatalog;
   }
 
   @GetMapping("/api/catalog")
@@ -47,19 +49,9 @@ class CatalogController {
     if (manager.serviceId() == null) {
       throw new AccessDeniedException("The account has no active service");
     }
-    var assignees =
-        jdbc.sql(
-                """
-                SELECT u.id, u.display_name
-                FROM users u
-                JOIN service_members m ON m.user_id = u.id
-                WHERE m.service_id = :service AND u.active AND u.role = 'EXECUTOR'
-                ORDER BY u.display_name, u.id
-                """)
-            .param("service", manager.serviceId())
-            .query(Assignee.class)
-            .list();
-    return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(new Assignees(assignees));
+    return ResponseEntity.ok()
+        .cacheControl(CacheControl.noStore())
+        .body(new Assignees(assigneeCatalog.list(manager.serviceId())));
   }
 
   record Catalog(List<Project> projects, List<Service> services) {}
@@ -68,7 +60,5 @@ class CatalogController {
 
   record Service(String code, String name) {}
 
-  record Assignees(List<Assignee> assignees) {}
-
-  record Assignee(UUID id, String displayName) {}
+  record Assignees(List<AssigneeCatalog.Assignee> assignees) {}
 }

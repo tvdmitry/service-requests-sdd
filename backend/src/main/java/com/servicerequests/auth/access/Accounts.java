@@ -10,7 +10,7 @@ import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.stereotype.Repository;
 
 @Repository
-class Accounts {
+public class Accounts {
   private static final String ACTIVE_ACCOUNTS =
       """
       SELECT u.id, u.display_name, u.role, u.password_hash,
@@ -29,7 +29,7 @@ class Accounts {
     this.jdbc = jdbc;
   }
 
-  Optional<Account> current(UUID id) {
+  public Optional<Account> current(UUID id) {
     return jdbc.sql(ACTIVE_ACCOUNTS + "AND u.id = :id")
         .param("id", id)
         .query((row, index) -> account(row))
