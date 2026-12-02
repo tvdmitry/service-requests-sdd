@@ -80,10 +80,15 @@ class RequestWorkflow {
 
     var service =
         catalog.requireRouteForCreation(actor.id(), input.projectId(), input.serviceCode());
+    var currentActor = current(actor);
+    if (currentActor.role() != Account.Role.REQUESTER) {
+      throw new AccessDeniedException("Only a requester can create a request");
+    }
     var asOf = now();
     input.checkTime(asOf);
-    store.insert(actor, input, receipt, service, asOf, serialize(details), correlationId);
-    return mutation(receipt, actor, store.detail(actor, receipt.requestId()), asOf, false);
+    store.insert(currentActor, input, receipt, service, asOf, serialize(details), correlationId);
+    return mutation(
+        receipt, currentActor, store.detail(currentActor, receipt.requestId()), asOf, false);
   }
 
   @Transactional(isolation = Isolation.READ_COMMITTED)

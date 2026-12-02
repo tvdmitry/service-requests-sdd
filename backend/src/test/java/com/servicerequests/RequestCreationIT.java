@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.fail;
 import com.fasterxml.jackson.core.json.JsonWriteFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.servicerequests.demo.DemoSeed;
 import java.io.ByteArrayInputStream;
 import java.net.URI;
@@ -511,6 +512,224 @@ class RequestCreationIT {
     } finally {
       jdbc.update(
           "INSERT INTO project_members (user_id, project_id) VALUES (?, ?)", ownerId, project);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void t08CreationRechecksTheCurrentAccountAfterWaitingForTheCatalog(boolean deactivate)
+      throws Exception {
+    var author = signIn("requester");
+    var key = UUID.randomUUID();
+    var input = it("Проверка полномочий после ожидания каталога");
+    var before = createRecordCounts();
+    try (var pool = Executors.newSingleThreadExecutor();
+        var barrier = dataSource.getConnection();
+        var lock = barrier.prepareStatement("SELECT id FROM projects WHERE id = ? FOR UPDATE")) {
+      barrier.setAutoCommit(false);
+      lock.setObject(1, UUID.fromString(FORUM));
+      try {
+        lock.executeQuery().close();
+        var pending = pool.submit(() -> create(author, key, input));
+        awaitWait("transactionid");
+        assertThat(pending.isDone()).isFalse();
+        if (deactivate) {
+          jdbc.update("UPDATE users SET active = false WHERE username = 'requester'");
+        } else {
+          jdbc.update("UPDATE users SET role = 'ORG_MANAGER' WHERE username = 'requester'");
+        }
+        barrier.commit();
+        assertError(
+            pending.get(10, TimeUnit.SECONDS),
+            deactivate ? HttpStatus.UNAUTHORIZED : HttpStatus.FORBIDDEN,
+            deactivate ? "UNAUTHENTICATED" : "FORBIDDEN");
+        assertThat(createRecordCounts()).isEqualTo(before);
+      } finally {
+        barrier.rollback();
+        jdbc.update(
+            "UPDATE users SET active = true, role = 'REQUESTER' WHERE username = 'requester'");
+      }
+    }
+    var recovered = create(signIn("requester"), key, input);
+    assertThat(recovered.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+    assertThat(body(recovered).path("replayed").asBoolean()).isFalse();
+    assertThat(createRecordCounts()).isEqualTo(before.stream().map(count -> count + 1).toList());
+  }
+
+  @Test
+  void t08AppliesTheSameAccessMatrixToListTotalsCardsHistoryAndWrites() {
+    var author = signIn("requester");
+    var other = signIn("requester.other");
+    var manager = signIn("manager.it");
+    var executor = signIn("executor.it");
+    var successor = signIn("executor.it.second");
+    var transportManager = signIn("manager.transport");
+    var transportExecutor = signIn("executor.transport");
+    var org = signIn("org.manager");
+    var readers = List.of(author, manager, executor, org);
+    var excluded = List.of(other, successor, transportManager, transportExecutor);
+    var filter =
+        REQUESTS + "?projectId=" + FORUM + "&serviceCode=IT_SUPPORT&status=IN_PROGRESS&size=100";
+    var totalsBefore = new LinkedHashMap<Client, Integer>();
+    for (var viewers : List.of(readers, excluded)) {
+      for (var viewer : viewers) {
+        totalsBefore.put(viewer, body(get(filter, viewer)).path("total").asInt());
+      }
+    }
+    String id = assignedIt(author, manager);
+    String path = REQUESTS + "/" + id;
+    String absentId = UUID.randomUUID().toString();
+    String absent = REQUESTS + "/" + absentId;
+    var publicKey = UUID.randomUUID();
+    var publicBody = Map.<String, Object>of("text", "Публичный контекст", "visibility", "PUBLIC");
+    var publicReceipt = comment(author, id, publicKey, publicBody);
+    assertThat(publicReceipt.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+    var publicHistory = body(get(path + "/history?size=1&page=2", author));
+    var publicList = body(get(filter, author));
+    var internalText = "Внутренний контекст " + id;
+    var internalReceipt =
+        comment(
+            executor,
+            id,
+            UUID.randomUUID(),
+            Map.of("text", internalText, "visibility", "INTERNAL"));
+    assertThat(internalReceipt.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+    assertThat(body(get(path + "/history?size=1&page=2", author))).isEqualTo(publicHistory);
+    assertThat(body(get(filter, author))).isEqualTo(publicList);
+    var replay = comment(author, id, publicKey, publicBody);
+    assertThat(replay.getStatusCode()).isEqualTo(HttpStatus.OK);
+    assertThat(body(replay).path("replayed").asBoolean()).isTrue();
+    assertThat(body(replay).path("eventId")).isEqualTo(body(publicReceipt).path("eventId"));
+    assertThat(body(replay).path("entityId")).isEqualTo(body(publicReceipt).path("entityId"));
+    assertThat(body(replay).path("request")).isEqualTo(body(publicReceipt).path("request"));
+
+    for (var viewer : readers) {
+      var list = get(filter, viewer);
+      int position = ids(list).indexOf(id);
+      assertThat(position).isNotNegative();
+      assertThat(body(list).path("total").asInt()).isEqualTo(totalsBefore.get(viewer) + 1);
+      var row = body(list).path("items").get(position);
+      assertThat(row.fieldNames())
+          .toIterable()
+          .containsExactlyInAnyOrder(
+              "id",
+              "project",
+              "service",
+              "status",
+              "responsible",
+              "createdAt",
+              "effectiveDueAt",
+              "dueKind",
+              "openLate",
+              "terminalLate",
+              "acceptanceOver24h",
+              "nextAction",
+              "blockedReason",
+              "attention");
+      var card = get(path, viewer);
+      assertThat(card.getStatusCode()).isEqualTo(HttpStatus.OK);
+      assertThat(card.getHeaders().getCacheControl()).contains("no-store");
+      assertThat(body(card).path("contacts").fieldNames())
+          .toIterable()
+          .containsExactlyInAnyOrder("author", "assignee", "service");
+      for (JsonNode contact : body(card).path("contacts")) {
+        assertThat(contact.fieldNames())
+            .toIterable()
+            .containsExactlyInAnyOrder("displayName", "email");
+      }
+      boolean seesInternal = !viewer.equals(author);
+      var history = body(get(path + "/history?size=1&page=3", viewer));
+      assertThat(history.path("total").asInt()).isEqualTo(seesInternal ? 4 : 3);
+      assertThat(history.path("items").size()).isEqualTo(seesInternal ? 1 : 0);
+      if (seesInternal) {
+        var event = history.at("/items/0");
+        assertThat(event.fieldNames())
+            .toIterable()
+            .containsExactlyInAnyOrder("id", "type", "at", "actorName", "details");
+        assertThat(event.path("id")).isEqualTo(body(internalReceipt).path("eventId"));
+        assertThat(event.at("/details/text").asText()).isEqualTo(internalText);
+      }
+    }
+    for (var viewer : excluded) {
+      var list = get(filter, viewer);
+      assertThat(ids(list)).doesNotContain(id);
+      assertThat(body(list).path("total").asInt()).isEqualTo(totalsBefore.get(viewer));
+      assertSameNotFound(get(path, viewer), get(absent, viewer));
+      assertSameNotFound(get(path + "/history", viewer), get(absent + "/history", viewer));
+      var key = UUID.randomUUID();
+      assertSameNotFound(
+          comment(viewer, id, key, publicBody), comment(viewer, absentId, key, publicBody));
+      assertThat(count("SELECT count(*) FROM idempotency_records WHERE key = ?", key)).isZero();
+    }
+    for (var viewer : List.of(author, other, manager, executor, transportManager)) {
+      for (String view : List.of("OPEN", "LATE_COMPLETED", "COMPLETED")) {
+        assertError(
+            get("/api/reports/overview?view=" + view, viewer), HttpStatus.FORBIDDEN, "FORBIDDEN");
+      }
+    }
+    for (var viewer : readers) {
+      assertFieldError(get(filter + "&search=контекст", viewer), "search");
+    }
+    assertThat(body(get(path, org)).path("availableActions").isEmpty()).isTrue();
+    var denied = UUID.randomUUID();
+    assertError(comment(org, id, denied, publicBody), HttpStatus.FORBIDDEN, "FORBIDDEN");
+    assertError(
+        action(org, id, "reassign", denied, assignment(SECOND_IT_EXECUTOR, 2)),
+        HttpStatus.FORBIDDEN,
+        "FORBIDDEN");
+    assertError(
+        action(org, id, "submit_result", denied, Map.of("expectedVersion", 2, "text", "Ответ")),
+        HttpStatus.FORBIDDEN,
+        "FORBIDDEN");
+    assertError(
+        action(org, id, "confirm_requested_due", denied, Map.of("expectedVersion", 2)),
+        HttpStatus.FORBIDDEN,
+        "FORBIDDEN");
+    assertThat(count("SELECT count(*) FROM idempotency_records WHERE key = ?", denied)).isZero();
+  }
+
+  @Test
+  void t08ReplayChecksBothObjectsAndTheCurrentVisibilityOfTheOriginalEvent() {
+    var author = signIn("requester");
+    var other = signIn("requester.other");
+    var id = createItForAssignment(author);
+    var visible = createItForAssignment(author);
+    var input = it("Чужая карточка той же службы");
+    input.put("projectId", PILOT);
+    var otherCreated = create(other, UUID.randomUUID(), input);
+    assertThat(otherCreated.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+    var hidden = body(otherCreated).path("requestId").asText();
+    var missing = UUID.randomUUID().toString();
+    var key = UUID.randomUUID();
+    var comment = Map.<String, Object>of("text", "Доступ к событию", "visibility", "INTERNAL");
+    UUID authorId = UUID.fromString(body(get("/api/me", author)).path("id").asText());
+    jdbc.update(
+        "INSERT INTO service_members (user_id, service_id) SELECT ?, id FROM services WHERE code = 'IT_SUPPORT'",
+        authorId);
+    try {
+      jdbc.update("UPDATE users SET role = 'SERVICE_MANAGER' WHERE id = ?", authorId);
+      var original = comment(author, id, key, comment);
+      assertThat(original.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+      var absent = comment(author, missing, UUID.randomUUID(), comment);
+      assertSameNotFound(comment(author, missing, key, comment), absent);
+      assertError(
+          comment(author, visible, key, comment), HttpStatus.CONFLICT, "IDEMPOTENCY_CONFLICT");
+      assertError(
+          comment(author, hidden, key, comment), HttpStatus.CONFLICT, "IDEMPOTENCY_CONFLICT");
+
+      jdbc.update("UPDATE users SET role = 'REQUESTER' WHERE id = ?", authorId);
+      assertThat(get(REQUESTS + "/" + id, author).getStatusCode()).isEqualTo(HttpStatus.OK);
+      assertThat(get(REQUESTS + "/" + visible, author).getStatusCode()).isEqualTo(HttpStatus.OK);
+      for (String target : List.of(id, visible, hidden, missing)) {
+        assertSameNotFound(comment(author, target, key, comment), absent);
+      }
+      var history = body(get(REQUESTS + "/" + id + "/history", author));
+      assertThat(history.path("total").asInt()).isEqualTo(1);
+      assertThat(history.toString()).doesNotContain(body(original).path("eventId").asText());
+      assertThat(count("SELECT count(*) FROM idempotency_records WHERE key = ?", key)).isEqualTo(1);
+    } finally {
+      jdbc.update("UPDATE users SET role = 'REQUESTER' WHERE id = ?", authorId);
+      jdbc.update("DELETE FROM service_members WHERE user_id = ?", authorId);
     }
   }
 
@@ -1759,7 +1978,7 @@ class RequestCreationIT {
         END;
         $$;
         CREATE TRIGGER wait_for_discussion_test BEFORE INSERT ON request_events
-        FOR EACH ROW WHEN (NEW.type IN ('CLARIFICATION_ANSWERED', 'REFUSED', 'COMMENT_ADDED', 'REASSIGNED'))
+        FOR EACH ROW WHEN (NEW.type IN ('CLARIFICATION_ANSWERED', 'REFUSED', 'ACCEPTED', 'COMMENT_ADDED', 'REASSIGNED'))
         EXECUTE FUNCTION wait_for_discussion_test();
         """);
     try (var pool = Executors.newFixedThreadPool(2);
@@ -1769,6 +1988,7 @@ class RequestCreationIT {
           List.of(
               List.of("answer", "refuse"),
               List.of("comment", "refuse"),
+              List.of("comment", "accept"),
               List.of("comment", "reassign"),
               List.of("comment", "comment"))) {
         int orders = pair.getFirst().equals(pair.getLast()) ? 1 : 2;
@@ -1776,7 +1996,19 @@ class RequestCreationIT {
           String first = pair.get(order);
           String second = pair.get(1 - order);
           String id = assignedIt(author, manager);
-          transition(manager, id, "ask", Map.of("expectedVersion", 2, "text", "Вопрос"));
+          String resultId =
+              pair.contains("accept")
+                  ? transition(
+                          manager,
+                          id,
+                          "submit_result",
+                          Map.of("expectedVersion", 2, "text", "Ответ"))
+                      .path("entityId")
+                      .asText()
+                  : null;
+          if (resultId == null) {
+            transition(manager, id, "ask", Map.of("expectedVersion", 2, "text", "Вопрос"));
+          }
           var key = UUID.randomUUID();
           boolean retry = first.equals(second);
           var followerKey = retry ? key : UUID.randomUUID();
@@ -1785,11 +2017,14 @@ class RequestCreationIT {
               statement.execute("SELECT pg_advisory_xact_lock(4074)");
             }
             var winner =
-                pool.submit(() -> discussionCommand(first, id, key, author, manager, executor));
+                pool.submit(
+                    () -> discussionCommand(first, id, key, author, manager, executor, resultId));
             awaitWait("advisory");
             var follower =
                 pool.submit(
-                    () -> discussionCommand(second, id, followerKey, author, manager, executor));
+                    () ->
+                        discussionCommand(
+                            second, id, followerKey, author, manager, executor, resultId));
             awaitWait("transactionid");
             barrier.commit();
             var won = winner.get(10, TimeUnit.SECONDS);
@@ -1817,6 +2052,10 @@ class RequestCreationIT {
             }
             var stored = body(get(REQUESTS + "/" + id, manager));
             assertThat(stored.path("version").asInt()).isEqualTo(retry ? 3 : 4);
+            if (resultId != null) {
+              assertThat(stored.path("status").asText()).isEqualTo("ACCEPTED");
+              assertThat(stored.at("/result/id").asText()).isEqualTo(resultId);
+            }
             assertThat(body(get(REQUESTS + "/" + id + "/history", manager)).path("total").asInt())
                 .isEqualTo(first.equals("comment") && !retry ? 5 : 4);
             assertThat(
@@ -2312,8 +2551,10 @@ class RequestCreationIT {
     }
   }
 
-  @Test
-  void t06MeasuresProposalExpiryAfterAcquiringThePostgresLock() throws Exception {
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void t06MeasuresProposalExpiryAfterAcquiringThePostgresLock(boolean replacementWaits)
+      throws Exception {
     var author = signIn("requester");
     var manager = signIn("manager.it");
     var id = createItForAssignment(author);
@@ -2336,20 +2577,41 @@ class RequestCreationIT {
       lock.setObject(1, UUID.fromString(id));
       try {
         lock.executeQuery().close();
-        var waiting = pool.submit(() -> action(author, id, "approve_due", decisionKey, decision));
+        var waiting =
+            pool.submit(
+                () ->
+                    replacementWaits
+                        ? action(manager, id, "propose_due", replacementKey, replacement)
+                        : action(author, id, "approve_due", decisionKey, decision));
         awaitWait("transactionid");
         advance(1, ChronoUnit.MILLIS);
         barrier.commit();
-        assertError(waiting.get(10, TimeUnit.SECONDS), HttpStatus.CONFLICT, "PROPOSAL_EXPIRED");
+        var response = waiting.get(10, TimeUnit.SECONDS);
+        if (replacementWaits) {
+          assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+          assertError(
+              action(
+                  author,
+                  id,
+                  "approve_due",
+                  decisionKey,
+                  Map.of("expectedVersion", 3, "proposalId", proposal)),
+              HttpStatus.CONFLICT,
+              "STALE_TARGET");
+        } else {
+          assertError(response, HttpStatus.CONFLICT, "PROPOSAL_EXPIRED");
+          assertThat(proposalStatus(proposal)).isEqualTo("PENDING");
+          assertThat(
+                  action(manager, id, "propose_due", replacementKey, replacement).getStatusCode())
+              .isEqualTo(HttpStatus.OK);
+        }
       } finally {
         barrier.rollback();
       }
     }
-    assertThat(proposalStatus(proposal)).isEqualTo("PENDING");
+    assertThat(proposalStatus(proposal)).isEqualTo("EXPIRED");
     assertThat(count("SELECT count(*) FROM idempotency_records WHERE key = ?", decisionKey))
         .isZero();
-    var created = action(manager, id, "propose_due", replacementKey, replacement);
-    assertThat(created.getStatusCode()).isEqualTo(HttpStatus.OK);
     assertClosure(dueHistory(author, id).get(2), proposal, "EXPIRED", offered);
   }
 
@@ -2421,8 +2683,16 @@ class RequestCreationIT {
   }
 
   private ResponseEntity<JsonNode> discussionCommand(
-      String command, String id, UUID key, Client author, Client manager, Client executor) {
+      String command,
+      String id,
+      UUID key,
+      Client author,
+      Client manager,
+      Client executor,
+      String resultId) {
     return switch (command) {
+      case "accept" ->
+          action(author, id, command, key, Map.of("expectedVersion", 3, "resultId", resultId));
       case "answer" ->
           action(author, id, command, key, Map.of("expectedVersion", 3, "text", "Ответ"));
       case "refuse" ->
@@ -2655,6 +2925,17 @@ class RequestCreationIT {
     assertThat(response.getStatusCode()).isEqualTo(status);
     assertThat(body(response).path("code").asText()).isEqualTo(code);
     assertThat(body(response).path("correlationId").asText()).isNotBlank();
+  }
+
+  private static void assertSameNotFound(
+      ResponseEntity<JsonNode> response, ResponseEntity<JsonNode> missing) {
+    assertError(response, HttpStatus.NOT_FOUND, "NOT_FOUND");
+    assertError(missing, HttpStatus.NOT_FOUND, "NOT_FOUND");
+    ObjectNode hiddenBody = body(response).deepCopy();
+    ObjectNode missingBody = body(missing).deepCopy();
+    hiddenBody.remove("correlationId");
+    missingBody.remove("correlationId");
+    assertThat(hiddenBody).isEqualTo(missingBody);
   }
 
   private record Client(String cookie, String csrf) {}

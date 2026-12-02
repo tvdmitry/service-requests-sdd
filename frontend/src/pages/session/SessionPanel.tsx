@@ -213,7 +213,7 @@ export function SessionPanel() {
               />
             )}
           <Outlet
-            key={account.id}
+            key={`${account.id}:${account.role}`}
             context={{ account, onSessionEnded: sessionEnded }}
           />
         </div>

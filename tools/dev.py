@@ -316,6 +316,9 @@ def smoke(compose):
     seed(compose)
     service(compose, "e2e")
     requests_before = request_snapshot(compose)
+    seed(compose)
+    if request_snapshot(compose) != requests_before:
+        raise RuntimeError("Repeating the demo seed changed request, audit or idempotency records")
     assignment = assignment_before_restart(compose)
     acceptance = acceptance_before_restart(compose)
     discussion = discussion_before_restart(compose)
@@ -338,7 +341,7 @@ def smoke(compose):
     verify_deadline_replay(compose, deadline)
     if request_snapshot(compose) != requests_before:
         raise RuntimeError("Request, audit or idempotency records changed after restart")
-    print("Smoke passed: SPA, readiness, Flyway, durable workflow records and mutation replay", flush=True)
+    print("Smoke passed: SPA, readiness, Flyway, repeat seed, durable workflow records and mutation replay", flush=True)
 
 
 def verify_health(compose, endpoint, expected_code, expected_status):

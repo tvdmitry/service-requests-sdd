@@ -369,7 +369,7 @@ export function TransitionForms({
     }
   }
 
-  if (!detail) return null;
+  if (!detail || account.role === "ORG_MANAGER") return null;
   const available = detail.availableActions.filter(
     (action): action is RequestAction =>
       action !== "assign" && action !== "reassign",

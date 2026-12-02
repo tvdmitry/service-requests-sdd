@@ -173,6 +173,118 @@ test("opens full read-only discussion from all overview views", async ({
   await expect(page.getByLabel("Исход")).toHaveValue("ACCEPTED");
 });
 
+test("keeps an organization manager's card read-only with a saved write intent", async ({
+  page,
+  request,
+}) => {
+  const id = await createRequest(request);
+  await loginApi(request, "org.manager");
+  const { id: accountId } = await (await request.get("/api/me")).json();
+  const savedText = `Сохранённый комментарий ${id}`;
+  await page.addInitScript(
+    ({ storageKey, key, text }) => {
+      localStorage.setItem(
+        storageKey,
+        JSON.stringify({
+          key,
+          command: { action: "comment", input: { text, visibility: "PUBLIC" } },
+        }),
+      );
+    },
+    {
+      storageKey: `request-transition:${accountId}:${id}`,
+      key: randomUUID(),
+      text: savedText,
+    },
+  );
+
+  await page.goto(`/requests/${id}`);
+  await signIn(page, "org.manager");
+  await expect(page.getByRole("heading", { name: "Контакты" })).toBeVisible();
+  await expect(page.getByText("Режим чтения", { exact: true })).toBeVisible();
+  await expect(
+    page.getByRole("region", { name: "Действия по заявке" }),
+  ).toHaveCount(0);
+  await expect(page.locator("textarea")).toHaveCount(0);
+  await expect(button(page, "Повторить отправку")).toHaveCount(0);
+});
+
+test("reloads the card and history when the same account becomes read-only", async ({
+  page,
+  request,
+}) => {
+  const id = await createRequest(request);
+  const author = await (await request.get("/api/me")).json();
+  await loginApi(request, "manager.it");
+  const csrf = await (await request.get("/api/auth/csrf")).json();
+  const internalText = `Внутреннее обсуждение ${id}`;
+  const comment = await request.post(`/api/requests/${id}/comments`, {
+    headers: { "X-CSRF-Token": csrf.token, "Idempotency-Key": randomUUID() },
+    data: { text: internalText, visibility: "INTERNAL" },
+  });
+  expect(comment.status()).toBe(201);
+  await loginApi(request, "org.manager");
+  const readOnlyAccount = await (await request.get("/api/me")).json();
+  expect(readOnlyAccount.role).toBe("ORG_MANAGER");
+
+  let roleChanged = false;
+  // Simulate an in-place role change; both sets of card and history data come from the API.
+  await page.route("**/api/me", (route) =>
+    roleChanged
+      ? route.fulfill({ json: { ...author, role: readOnlyAccount.role } })
+      : route.continue(),
+  );
+  await page.route(
+    new RegExp(`/api/requests/${id}(?:/history)?(?:\\?.*)?$`),
+    async (route) => {
+      if (!roleChanged) return route.continue();
+      const currentProjection = await request.get(route.request().url());
+      expect(currentProjection.status()).toBe(200);
+      await route.fulfill({ response: currentProjection });
+    },
+  );
+  await page.addInitScript(
+    ({ storageKey, key }) => {
+      localStorage.setItem(
+        storageKey,
+        JSON.stringify({
+          key,
+          command: {
+            action: "comment",
+            input: { text: "Повтор комментария автора", visibility: "PUBLIC" },
+          },
+        }),
+      );
+    },
+    { storageKey: `request-transition:${author.id}:${id}`, key: randomUUID() },
+  );
+
+  await page.goto(`/requests/${id}`);
+  await signIn(page, "requester");
+  const history = page.getByRole("region", { name: "История заявки" });
+  await expect(
+    history.getByText("Заявка создана", { exact: true }),
+  ).toBeVisible();
+  await expect(history.getByText(internalText)).toHaveCount(0);
+  await expect(button(page, "Повторить отправку")).toBeVisible();
+
+  roleChanged = true;
+  await page.evaluate(() => {
+    const channel = new BroadcastChannel("service-requests:session");
+    channel.postMessage(null);
+    channel.close();
+  });
+
+  await expect(page.getByText("Режим чтения", { exact: true })).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Длительность" }),
+  ).toBeVisible();
+  await expect(history.getByText(internalText)).toBeVisible();
+  await expect(
+    page.getByRole("region", { name: "Действия по заявке" }),
+  ).toHaveCount(0);
+});
+
 test("shows overview loading, recovery, empty filters and access errors", async ({
   page,
 }) => {
