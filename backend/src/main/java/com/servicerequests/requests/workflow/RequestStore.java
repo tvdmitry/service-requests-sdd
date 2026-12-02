@@ -102,29 +102,6 @@ class RequestStore {
         .single();
   }
 
-  UUID route(Account actor, CreateRequest input) {
-    boolean canCreate =
-        jdbc.sql(
-                """
-        SELECT p.id FROM projects p JOIN project_members m ON m.project_id = p.id
-        WHERE p.id = :project AND p.active AND m.user_id = :actor
-        FOR SHARE OF p, m
-        """)
-            .param("project", input.projectId())
-            .param("actor", actor.id())
-            .query(UUID.class)
-            .optional()
-            .isPresent();
-    if (!canCreate) {
-      throw ApiProblem.validation("projectId", "Проект недоступен для создания заявки.");
-    }
-    return jdbc.sql("SELECT id FROM services WHERE code = :code AND active FOR SHARE")
-        .param("code", input.serviceCode())
-        .query(UUID.class)
-        .optional()
-        .orElseThrow(() -> ApiProblem.validation("serviceCode", "Услуга недоступна."));
-  }
-
   void insert(
       Account actor,
       CreateRequest input,

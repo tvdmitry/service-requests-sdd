@@ -35,6 +35,8 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @RequestMapping("/api/requests")
 class RequestController {
+  private static final int CREATE_BODY_LIMIT = 65_536;
+
   private final RequestWorkflow workflow;
   private final ObjectReader input;
 
@@ -52,8 +54,8 @@ class RequestController {
       @RequestHeader("Idempotency-Key") String key,
       @RequestHeader(name = "X-Expected-Account", required = false) String expectedAccount,
       @RequestHeader(HttpHeaders.CONTENT_TYPE) MediaType contentType,
-      @RequestBody byte[] body,
       HttpServletRequest request) {
+    byte[] body = readCreateBody(request);
     UUID uuid = submissionKey(actor, key, expectedAccount);
     var result =
         workflow.create(
@@ -179,6 +181,18 @@ class RequestController {
       @PathVariable String id,
       @RequestParam MultiValueMap<String, String> query) {
     return noStore(workflow.history(actor, CreateRequest.parseId(id), RequestQuery.history(query)));
+  }
+
+  private static byte[] readCreateBody(HttpServletRequest request) {
+    if (request.getContentLengthLong() > CREATE_BODY_LIMIT) throw ApiProblem.badRequest();
+    try {
+      // Read one extra byte to detect overflow even without Content-Length.
+      byte[] body = request.getInputStream().readNBytes(CREATE_BODY_LIMIT + 1);
+      if (body.length == 0 || body.length > CREATE_BODY_LIMIT) throw ApiProblem.badRequest();
+      return body;
+    } catch (IOException failure) {
+      throw ApiProblem.badRequest();
+    }
   }
 
   private JsonNode readBody(MediaType contentType, byte[] body) {

@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.SerializationFeature;
 import com.servicerequests.auth.access.Account;
 import com.servicerequests.auth.access.Accounts;
 import com.servicerequests.catalog.AssigneeCatalog;
+import com.servicerequests.catalog.RequestCatalog;
 import com.servicerequests.requests.workflow.RequestDeadline.Status;
 import com.servicerequests.web.ApiProblem;
 import java.nio.charset.StandardCharsets;
@@ -33,6 +34,7 @@ class RequestWorkflow {
   private final RequestStore store;
   private final Accounts accounts;
   private final AssigneeCatalog assignees;
+  private final RequestCatalog catalog;
   private final Clock clock;
   private final ObjectMapper json;
   private final ObjectWriter canonical;
@@ -41,11 +43,13 @@ class RequestWorkflow {
       RequestStore store,
       Accounts accounts,
       AssigneeCatalog assignees,
+      RequestCatalog catalog,
       Clock clock,
       ObjectMapper json) {
     this.store = store;
     this.accounts = accounts;
     this.assignees = assignees;
+    this.catalog = catalog;
     this.clock = clock;
     this.json = json;
     this.canonical = json.writer().with(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS);
@@ -74,7 +78,8 @@ class RequestWorkflow {
       return replay(actor, CREATE, key, receipt);
     }
 
-    var service = store.route(actor, input);
+    var service =
+        catalog.requireRouteForCreation(actor.id(), input.projectId(), input.serviceCode());
     var asOf = now();
     input.checkTime(asOf);
     store.insert(actor, input, receipt, service, asOf, serialize(details), correlationId);

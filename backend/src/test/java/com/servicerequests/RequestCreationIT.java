@@ -3,12 +3,19 @@ package com.servicerequests;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.fail;
 
+import com.fasterxml.jackson.core.json.JsonWriteFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.servicerequests.demo.DemoSeed;
+import java.io.ByteArrayInputStream;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
@@ -26,6 +33,8 @@ import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -52,6 +61,8 @@ import org.testcontainers.utility.DockerImageName;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 class RequestCreationIT {
   private static final String REQUESTS = "/api/requests";
+  private static final String CATALOG = "/api/catalog";
+  private static final int CREATE_BODY_LIMIT = 65_536;
   private static final String FORUM = "00000000-0000-4000-8000-000000000101";
   private static final String PILOT = "00000000-0000-4000-8000-000000000103";
   private static final String ARCHIVE = "00000000-0000-4000-8000-000000000104";
@@ -330,6 +341,118 @@ class RequestCreationIT {
     assertThat(createRecordCounts()).isEqualTo(after);
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void enforcesRawCreateBodyLimitWithOrWithoutContentLength(boolean chunked) throws Exception {
+    var author = signIn("requester");
+    var key = UUID.randomUUID();
+    String description = "🚌".repeat(1999) + "Я";
+    var input = it(description);
+    input.put(
+        "details",
+        Map.of(
+            "issueType",
+            "ACCESS",
+            "locationOrSystem",
+            "🚌".repeat(200),
+            "impact",
+            "🚌".repeat(500)));
+    String document = json.writeValueAsString(input);
+    String escaped =
+        json.writer()
+            .with(JsonWriteFeature.ESCAPE_NON_ASCII.mappedFeature())
+            .writeValueAsString(input);
+    assertThat(document).contains("🚌", "Я");
+    assertThat(escaped).containsIgnoringCase("\\uD83D\\uDE8C");
+
+    try (var client = HttpClient.newHttpClient()) {
+      var before = createRecordCounts();
+      var rejected =
+          postRawCreate(client, author, key, paddedJson(escaped, CREATE_BODY_LIMIT + 1), chunked);
+      assertThat(rejected.statusCode()).isEqualTo(400);
+      assertThat(rejected.headers().firstValue(HttpHeaders.CONTENT_TYPE))
+          .hasValueSatisfying(
+              value -> assertThat(value).startsWith(MediaType.APPLICATION_JSON_VALUE));
+      var error = json.readTree(rejected.body());
+      assertThat(error.path("code").asText()).isEqualTo("BAD_REQUEST");
+      assertThat(error.path("message").asText()).isEqualTo("Не удалось обработать запрос.");
+      assertThat(error.path("correlationId").asText()).isNotBlank();
+      assertThat(error.has("fieldErrors")).isFalse();
+      assertThat(createRecordCounts()).isEqualTo(before);
+      assertThat(count("SELECT count(*) FROM idempotency_records WHERE key = ?", key)).isZero();
+
+      var atLimit =
+          postRawCreate(client, author, key, paddedJson(escaped, CREATE_BODY_LIMIT), chunked);
+      var belowLimit =
+          postRawCreate(
+              client,
+              author,
+              UUID.randomUUID(),
+              paddedJson(document, CREATE_BODY_LIMIT - 1),
+              chunked);
+      for (var accepted : List.of(atLimit, belowLimit)) {
+        assertThat(accepted.statusCode()).isEqualTo(201);
+        assertThat(json.readTree(accepted.body()).at("/request/description").asText())
+            .isEqualTo(description);
+      }
+      assertThat(createRecordCounts()).isEqualTo(before.stream().map(count -> count + 2).toList());
+    }
+  }
+
+  @Test
+  void catalogAndCreationAgreeAfterProjectOrServiceDeactivation() throws Exception {
+    var author = signIn("requester");
+    var key = UUID.randomUUID();
+    var input = it("Доступность каталога");
+    var before = createRecordCounts();
+    var catalog = get(CATALOG, author);
+    assertThat(catalog.getStatusCode()).isEqualTo(HttpStatus.OK);
+    assertThat(body(catalog).path("projects").findValuesAsText("id")).contains(FORUM);
+    assertThat(body(catalog).path("services").findValuesAsText("code")).contains("IT_SUPPORT");
+
+    try (var pool = Executors.newSingleThreadExecutor();
+        var barrier = dataSource.getConnection()) {
+      barrier.setAutoCommit(false);
+      try {
+        try (var update =
+            barrier.prepareStatement("UPDATE projects SET active = false WHERE id = ?")) {
+          update.setObject(1, UUID.fromString(FORUM));
+          assertThat(update.executeUpdate()).isEqualTo(1);
+        }
+        var pending = pool.submit(() -> create(author, key, input));
+        awaitWait("transactionid");
+        assertThat(pending.isDone()).isFalse();
+        barrier.commit();
+        assertFieldError(pending.get(10, TimeUnit.SECONDS), "projectId");
+        assertThat(body(get(CATALOG, author)).path("projects").findValuesAsText("id"))
+            .doesNotContain(FORUM);
+        assertThat(createRecordCounts()).isEqualTo(before);
+      } finally {
+        barrier.rollback();
+        jdbc.update("UPDATE projects SET active = true WHERE id = ?", UUID.fromString(FORUM));
+      }
+    }
+
+    jdbc.update("UPDATE services SET active = false WHERE code = ?", "IT_SUPPORT");
+    try {
+      catalog = get(CATALOG, author);
+      assertThat(catalog.getStatusCode()).isEqualTo(HttpStatus.OK);
+      assertThat(body(catalog).path("projects").findValuesAsText("id")).contains(FORUM);
+      assertThat(body(catalog).path("services").findValuesAsText("code"))
+          .containsExactly("TRANSPORT");
+      assertFieldError(create(author, key, input), "serviceCode");
+      assertThat(createRecordCounts()).isEqualTo(before);
+      assertThat(
+              create(author, UUID.randomUUID(), transport("Доступна другая услуга", 1))
+                  .getStatusCode())
+          .isEqualTo(HttpStatus.CREATED);
+    } finally {
+      jdbc.update("UPDATE services SET active = true WHERE code = ?", "IT_SUPPORT");
+    }
+    assertThat(create(author, key, input).getStatusCode()).isEqualTo(HttpStatus.CREATED);
+    assertThat(createRecordCounts()).isEqualTo(before.stream().map(count -> count + 2).toList());
+  }
+
   @Test
   void appliesObjectScopeToListsCardsAndHistory() {
     var owner = signIn("requester");
@@ -370,12 +493,21 @@ class RequestCreationIT {
 
     UUID project = UUID.fromString(FORUM);
     UUID ownerId = UUID.fromString("00000000-0000-4000-8000-000000000001");
+    var beforeRemoval = createRecordCounts();
     jdbc.update(
         "DELETE FROM project_members WHERE user_id = ? AND project_id = ?", ownerId, project);
     try {
+      var catalog = get(CATALOG, owner);
+      assertThat(catalog.getStatusCode()).isEqualTo(HttpStatus.OK);
+      assertThat(body(catalog).path("projects").findValuesAsText("id")).doesNotContain(FORUM);
       assertThat(get(path, owner).getStatusCode()).isEqualTo(HttpStatus.OK);
-      assertThat(create(owner, key, it("Одна проблема")).getStatusCode()).isEqualTo(HttpStatus.OK);
+      var replay = create(owner, key, it("Одна проблема"));
+      assertThat(replay.getStatusCode()).isEqualTo(HttpStatus.OK);
+      assertThat(body(replay).path("replayed").asBoolean()).isTrue();
+      assertThat(body(replay).path("requestId")).isEqualTo(body(own).path("requestId"));
+      assertThat(body(replay).path("eventId")).isEqualTo(body(own).path("eventId"));
       assertFieldError(create(owner, UUID.randomUUID(), it("Новая")), "projectId");
+      assertThat(createRecordCounts()).isEqualTo(beforeRemoval);
     } finally {
       jdbc.update(
           "INSERT INTO project_members (user_id, project_id) VALUES (?, ?)", ownerId, project);
@@ -2456,6 +2588,31 @@ class RequestCreationIT {
     headers.setContentType(input.contentType());
     return http.exchange(
         REQUESTS, HttpMethod.POST, new HttpEntity<>(input.bytes(), headers), JsonNode.class);
+  }
+
+  private static byte[] paddedJson(String document, int size) {
+    int byteLength = document.getBytes(StandardCharsets.UTF_8).length;
+    return (document + " ".repeat(size - byteLength)).getBytes(StandardCharsets.UTF_8);
+  }
+
+  private HttpResponse<byte[]> postRawCreate(
+      HttpClient httpClient, Client author, UUID key, byte[] bytes, boolean chunked)
+      throws Exception {
+    var publisher =
+        chunked
+            ? HttpRequest.BodyPublishers.ofInputStream(() -> new ByteArrayInputStream(bytes))
+            : HttpRequest.BodyPublishers.ofByteArray(bytes);
+    var request =
+        HttpRequest.newBuilder(URI.create(http.getRootUri() + REQUESTS))
+            .version(HttpClient.Version.HTTP_1_1)
+            .timeout(Duration.ofSeconds(10))
+            .header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
+            .header(HttpHeaders.COOKIE, author.cookie())
+            .header("X-CSRF-Token", author.csrf())
+            .header("Idempotency-Key", key.toString())
+            .POST(publisher)
+            .build();
+    return httpClient.send(request, HttpResponse.BodyHandlers.ofByteArray());
   }
 
   private ResponseEntity<JsonNode> get(String path, Client client) {
