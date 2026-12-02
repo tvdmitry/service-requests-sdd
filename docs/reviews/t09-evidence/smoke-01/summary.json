@@ -1,0 +1,71 @@
+{
+  "aclChecks": {},
+  "endpoints": {},
+  "issues": [
+    "k6 load or ACL command failed",
+    "20 independent authorizations and participation were not confirmed",
+    "access or deliberate stale-version controls incomplete or failed"
+  ],
+  "operations": {
+    "detail": {
+      "attempts": 0,
+      "attemptsPerSecond": null,
+      "badContent": 0,
+      "errorCauses": {},
+      "httpErrorPct": 0.0,
+      "p50Ms": null,
+      "p95Ms": null,
+      "p99Ms": null,
+      "sharePct": 0.0
+    },
+    "list": {
+      "attempts": 0,
+      "attemptsPerSecond": null,
+      "badContent": 0,
+      "errorCauses": {},
+      "httpErrorPct": 0.0,
+      "p50Ms": null,
+      "p95Ms": null,
+      "p99Ms": null,
+      "sharePct": 0.0
+    },
+    "overview": {
+      "attempts": 0,
+      "attemptsPerSecond": null,
+      "badContent": 0,
+      "errorCauses": {},
+      "httpErrorPct": 0.0,
+      "p50Ms": null,
+      "p95Ms": null,
+      "p99Ms": null,
+      "sharePct": 0.0
+    },
+    "write": {
+      "attempts": 0,
+      "attemptsPerSecond": null,
+      "badContent": 0,
+      "errorCauses": {},
+      "httpErrorPct": 0.0,
+      "p50Ms": null,
+      "p95Ms": null,
+      "p99Ms": null,
+      "sharePct": 0.0
+    }
+  },
+  "overall": {
+    "attempts": 0,
+    "attemptsPerSecond": null,
+    "badContent": 0,
+    "errorCauses": {},
+    "httpErrorPct": 0.0,
+    "p50Ms": null,
+    "p95Ms": null,
+    "p99Ms": null,
+    "sharePct": 0.0
+  },
+  "participation": {},
+  "phases": {},
+  "profile": "smoke",
+  "verdict": "FAIL",
+  "writesAudited": 0
+}

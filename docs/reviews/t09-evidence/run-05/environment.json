@@ -1,0 +1,245 @@
+{
+  "applicationDiff": "",
+  "backgroundBefore": [
+    {
+      "CPUPerc": "0.07%",
+      "MemUsage": "16.43MiB / 7.446GiB"
+    },
+    {
+      "CPUPerc": "0.17%",
+      "MemUsage": "6.703MiB / 7.446GiB"
+    },
+    {
+      "CPUPerc": "0.00%",
+      "MemUsage": "46.36MiB / 7.446GiB"
+    },
+    {
+      "CPUPerc": "0.09%",
+      "MemUsage": "57.99MiB / 7.446GiB"
+    },
+    {
+      "CPUPerc": "0.38%",
+      "MemUsage": "20.32MiB / 7.446GiB"
+    },
+    {
+      "CPUPerc": "0.18%",
+      "MemUsage": "6.242MiB / 7.446GiB"
+    },
+    {
+      "CPUPerc": "0.00%",
+      "MemUsage": "21.09MiB / 7.446GiB"
+    },
+    {
+      "CPUPerc": "0.98%",
+      "MemUsage": "118MiB / 7.446GiB"
+    },
+    {
+      "CPUPerc": "0.05%",
+      "MemUsage": "31.08MiB / 7.446GiB"
+    },
+    {
+      "CPUPerc": "0.00%",
+      "MemUsage": "49.32MiB / 7.446GiB"
+    },
+    {
+      "CPUPerc": "0.77%",
+      "MemUsage": "35.99MiB / 7.446GiB"
+    },
+    {
+      "CPUPerc": "0.35%",
+      "MemUsage": "6.043MiB / 7.446GiB"
+    }
+  ],
+  "capturedAt": "2026-12-02T18:07:58.837425+00:00",
+  "compose": "Docker Compose version v5.7.0",
+  "docker": {
+    "Client": {
+      "ApiVersion": "1.56",
+      "Arch": "amd64",
+      "BuildTime": "Tue Nov  3 21:46:10 2026",
+      "Context": "desktop-linux",
+      "DefaultAPIVersion": "1.56",
+      "GitCommit": "5457199",
+      "GoVersion": "go1.26.10",
+      "Os": "windows",
+      "Version": "29.9.3"
+    },
+    "Server": {
+      "ApiVersion": "1.56",
+      "Arch": "amd64",
+      "BuildTime": "2026-11-03T21:41:42.000000000+00:00",
+      "Components": [
+        {
+          "Details": {
+            "ApiVersion": "1.56",
+            "Arch": "amd64",
+            "BuildTime": "Tue Nov  3 21:41:42 2026",
+            "Experimental": "false",
+            "GitCommit": "70efc0e",
+            "GoVersion": "go1.26.10",
+            "KernelVersion": "6.18.54.1-microsoft-standard-WSL2",
+            "MinAPIVersion": "1.40",
+            "Module": "github.com/moby/moby/v2",
+            "ModuleVersion": "v2.0.0+unknown",
+            "Os": "linux"
+          },
+          "Name": "Engine",
+          "Version": "29.9.3"
+        },
+        {
+          "Details": {
+            "GitCommit": "b7a25261e029d68978bbf290df0a62fc819b3c51"
+          },
+          "Name": "containerd",
+          "Version": "v2.4.2"
+        },
+        {
+          "Details": {
+            "GitCommit": "v1.5.2-0-g29dd3dc2"
+          },
+          "Name": "runc",
+          "Version": "1.5.2"
+        },
+        {
+          "Details": {
+            "GitCommit": "de40ad0"
+          },
+          "Name": "docker-init",
+          "Version": "0.19.0"
+        }
+      ],
+      "GitCommit": "70efc0e",
+      "GoVersion": "go1.26.10",
+      "KernelVersion": "6.18.54.1-microsoft-standard-WSL2",
+      "MinAPIVersion": "1.40",
+      "Os": "linux",
+      "Platform": {
+        "Name": "Docker Desktop 4.99.0 (245822)"
+      },
+      "Version": "29.9.3"
+    }
+  },
+  "engine": {
+    "cores": 12,
+    "kernel": "6.18.54.1-microsoft-standard-WSL2",
+    "memoryBytes": 7995174912,
+    "os": "Docker Desktop",
+    "version": "29.9.3"
+  },
+  "fixtureSha256": "5d82ce25211a88814bdfaa9f9352b2f0788eb482198a7c98b2c99a6b0b1accfa",
+  "host": {
+    "cores": 6,
+    "cpu": "AMD Ryzen 5 4600H with Radeon Graphics         ",
+    "logicalCpus": 12,
+    "platform": "Windows-10-10.0.19045-SP0",
+    "python": "3.14.3",
+    "ramKiB": 16119104
+  },
+  "java": "VM settings:\n    Max. Heap Size (Estimated): 371.25M\n    Using VM: OpenJDK 64-Bit Server VM\n\nopenjdk version \"21.0.11\" 2026-04-21 LTS\nOpenJDK Runtime Environment Temurin-21.0.11+10 (build 21.0.11+10-LTS)\nOpenJDK 64-Bit Server VM Temurin-21.0.11+10 (build 21.0.11+10-LTS, mixed mode, sharing)",
+  "k6": "k6 v1.6.1+dirty (commit/2ac2bb560e-dirty, go1.25.7, linux/amd64)",
+  "k6CgroupLimits": [
+    "200000 100000",
+    "805306368"
+  ],
+  "limits": {
+    "app": {
+      "image": "sha256:3ee0184648bbe3d5c4b0ddab3cfa49efa3b83692dcf9240fe377c09dc30ea0f7",
+      "memoryBytes": 1610612736,
+      "nanoCpus": 3000000000
+    },
+    "db": {
+      "image": "sha256:c7526c0f6c3f30260a563d7bcf8ad778effac59a44f8ffa86678c35418338609",
+      "memoryBytes": 1073741824,
+      "nanoCpus": 2000000000
+    }
+  },
+  "measurementClock": "k6 constant-vus scenario.progress (Go monotonic time.Since)",
+  "migrations": [
+    {
+      "checksum": null,
+      "version": null
+    },
+    {
+      "checksum": -1332627122,
+      "version": "1"
+    },
+    {
+      "checksum": 1277504850,
+      "version": "2"
+    },
+    {
+      "checksum": -913909256,
+      "version": "3"
+    },
+    {
+      "checksum": 1514824019,
+      "version": "4"
+    },
+    {
+      "checksum": 369561602,
+      "version": "5"
+    },
+    {
+      "checksum": 1484745584,
+      "version": "6"
+    },
+    {
+      "checksum": 1960654551,
+      "version": "7"
+    }
+  ],
+  "mode": "measure",
+  "postgres": [
+    "PostgreSQL 17.9 on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit",
+    "128MB",
+    "4MB",
+    "100",
+    "pg_stat_statements",
+    "off"
+  ],
+  "profile": "demo; PostgreSQL ApplicationName=t09_app; default Hikari; same Docker bridge; loopback host port",
+  "revision": "3731a716ae847a9db3a8bca68b7fc413214d0dac",
+  "seconds": {
+    "cooldown": 30,
+    "steady": 180,
+    "warmup": 30
+  },
+  "seed": "t09-v1, reference date 2026-12-01T00:00:00Z",
+  "snapshot": {
+    "db": {
+      "active_time": 16771.129,
+      "blk_read_time": 0,
+      "blk_write_time": 0,
+      "blks_hit": 5767821,
+      "blks_read": 415,
+      "checksum_failures": null,
+      "checksum_last_failure": null,
+      "conflicts": 0,
+      "deadlocks": 0,
+      "idle_in_transaction_time": 390.492,
+      "numbackends": 11,
+      "session_time": 31985.612,
+      "sessions": 29,
+      "sessions_abandoned": 0,
+      "sessions_fatal": 0,
+      "sessions_killed": 0,
+      "temp_bytes": 14070384,
+      "temp_files": 3,
+      "tup_deleted": 297,
+      "tup_fetched": 283572,
+      "tup_inserted": 86180,
+      "tup_returned": 141617930,
+      "tup_updated": 5127,
+      "xact_commit": 118,
+      "xact_rollback": 0
+    },
+    "pool": {
+      "active": 0,
+      "blocked": 0,
+      "idleInTransaction": 0,
+      "total": 10,
+      "waitingForLock": 0
+    },
+    "utc": "2026-12-02T18:08:03.216405+00:00"
+  }
+}

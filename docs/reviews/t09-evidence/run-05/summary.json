@@ -1,0 +1,530 @@
+{
+  "aclChecks": {
+    "deliberate stale version": 4,
+    "private target": 16,
+    "private target/history": 16,
+    "restricted comment": 12,
+    "restricted overview": 16,
+    "visible history projection": 20
+  },
+  "endpoints": {
+    "answer": {
+      "attempts": 84,
+      "attemptsPerSecond": 0.4666666666666667,
+      "badContent": 0,
+      "errorCauses": {},
+      "httpErrorPct": 0.0,
+      "p50Ms": 13.217,
+      "p95Ms": 19.028,
+      "p99Ms": 31.547,
+      "sharePct": 2.9861357980803414
+    },
+    "ask": {
+      "attempts": 28,
+      "attemptsPerSecond": 0.15555555555555556,
+      "badContent": 0,
+      "errorCauses": {},
+      "httpErrorPct": 0.0,
+      "p50Ms": 13.052,
+      "p95Ms": 18.239,
+      "p99Ms": 23.769,
+      "sharePct": 0.9953785993601137
+    },
+    "assign": {
+      "attempts": 28,
+      "attemptsPerSecond": 0.15555555555555556,
+      "badContent": 0,
+      "errorCauses": {},
+      "httpErrorPct": 0.0,
+      "p50Ms": 13.812,
+      "p95Ms": 18.66,
+      "p99Ms": 20.844,
+      "sharePct": 0.9953785993601137
+    },
+    "comment": {
+      "attempts": 113,
+      "attemptsPerSecond": 0.6277777777777778,
+      "badContent": 0,
+      "errorCauses": {},
+      "httpErrorPct": 0.0,
+      "p50Ms": 11.767,
+      "p95Ms": 18.908,
+      "p99Ms": 23.748,
+      "sharePct": 4.017063633131888
+    },
+    "detail": {
+      "attempts": 851,
+      "attemptsPerSecond": 4.727777777777778,
+      "badContent": 0,
+      "errorCauses": {},
+      "httpErrorPct": 0.0,
+      "p50Ms": 5.615,
+      "p95Ms": 9.862,
+      "p99Ms": 14.524,
+      "sharePct": 30.25239957340917
+    },
+    "list": {
+      "attempts": 1407,
+      "attemptsPerSecond": 7.816666666666666,
+      "badContent": 0,
+      "errorCauses": {},
+      "httpErrorPct": 0.0,
+      "p50Ms": 16.506,
+      "p95Ms": 35.381,
+      "p99Ms": 47.729,
+      "sharePct": 50.01777461784572
+    },
+    "overview.COMPLETED": {
+      "attempts": 92,
+      "attemptsPerSecond": 0.5111111111111111,
+      "badContent": 0,
+      "errorCauses": {},
+      "httpErrorPct": 0.0,
+      "p50Ms": 37.13,
+      "p95Ms": 51.149,
+      "p99Ms": 56.468,
+      "sharePct": 3.2705296836118025
+    },
+    "overview.LATE_COMPLETED": {
+      "attempts": 92,
+      "attemptsPerSecond": 0.5111111111111111,
+      "badContent": 0,
+      "errorCauses": {},
+      "httpErrorPct": 0.0,
+      "p50Ms": 33.343,
+      "p95Ms": 51.195,
+      "p99Ms": 58.102,
+      "sharePct": 3.2705296836118025
+    },
+    "overview.OPEN": {
+      "attempts": 90,
+      "attemptsPerSecond": 0.5,
+      "badContent": 0,
+      "errorCauses": {},
+      "httpErrorPct": 0.0,
+      "p50Ms": 45.614,
+      "p95Ms": 67.661,
+      "p99Ms": 81.811,
+      "sharePct": 3.1994312122289372
+    },
+    "submit_result": {
+      "attempts": 28,
+      "attemptsPerSecond": 0.15555555555555556,
+      "badContent": 0,
+      "errorCauses": {},
+      "httpErrorPct": 0.0,
+      "p50Ms": 15.043,
+      "p95Ms": 22.069,
+      "p99Ms": 23.938,
+      "sharePct": 0.9953785993601137
+    }
+  },
+  "issues": [],
+  "operations": {
+    "detail": {
+      "attempts": 851,
+      "attemptsPerSecond": 4.727777777777778,
+      "badContent": 0,
+      "errorCauses": {},
+      "httpErrorPct": 0.0,
+      "p50Ms": 5.615,
+      "p95Ms": 9.862,
+      "p99Ms": 14.524,
+      "sharePct": 30.25239957340917
+    },
+    "list": {
+      "attempts": 1407,
+      "attemptsPerSecond": 7.816666666666666,
+      "badContent": 0,
+      "errorCauses": {},
+      "httpErrorPct": 0.0,
+      "p50Ms": 16.506,
+      "p95Ms": 35.381,
+      "p99Ms": 47.729,
+      "sharePct": 50.01777461784572
+    },
+    "overview": {
+      "attempts": 274,
+      "attemptsPerSecond": 1.5222222222222221,
+      "badContent": 0,
+      "errorCauses": {},
+      "httpErrorPct": 0.0,
+      "p50Ms": 37.29,
+      "p95Ms": 56.917,
+      "p99Ms": 73.161,
+      "sharePct": 9.740490579452542
+    },
+    "write": {
+      "attempts": 281,
+      "attemptsPerSecond": 1.5611111111111111,
+      "badContent": 0,
+      "errorCauses": {},
+      "httpErrorPct": 0.0,
+      "p50Ms": 12.781,
+      "p95Ms": 19.94,
+      "p99Ms": 26.749,
+      "sharePct": 9.98933522929257
+    }
+  },
+  "overall": {
+    "attempts": 2813,
+    "attemptsPerSecond": 15.627777777777778,
+    "badContent": 0,
+    "errorCauses": {},
+    "httpErrorPct": 0.0,
+    "p50Ms": 13.775,
+    "p95Ms": 40.898,
+    "p99Ms": 52.814,
+    "sharePct": 100.0
+  },
+  "participation": {
+    "1": {
+      "cooldown": {
+        "attempts": 26,
+        "firstSecond": 210,
+        "lastSecond": 239
+      },
+      "steady": {
+        "attempts": 135,
+        "firstSecond": 31,
+        "lastSecond": 209
+      },
+      "warmup": {
+        "attempts": 23,
+        "firstSecond": 1,
+        "lastSecond": 29
+      }
+    },
+    "10": {
+      "cooldown": {
+        "attempts": 26,
+        "firstSecond": 210,
+        "lastSecond": 238
+      },
+      "steady": {
+        "attempts": 137,
+        "firstSecond": 31,
+        "lastSecond": 208
+      },
+      "warmup": {
+        "attempts": 24,
+        "firstSecond": 2,
+        "lastSecond": 29
+      }
+    },
+    "11": {
+      "cooldown": {
+        "attempts": 22,
+        "firstSecond": 210,
+        "lastSecond": 239
+      },
+      "steady": {
+        "attempts": 145,
+        "firstSecond": 31,
+        "lastSecond": 208
+      },
+      "warmup": {
+        "attempts": 22,
+        "firstSecond": 1,
+        "lastSecond": 29
+      }
+    },
+    "12": {
+      "cooldown": {
+        "attempts": 23,
+        "firstSecond": 210,
+        "lastSecond": 239
+      },
+      "steady": {
+        "attempts": 144,
+        "firstSecond": 30,
+        "lastSecond": 208
+      },
+      "warmup": {
+        "attempts": 22,
+        "firstSecond": 1,
+        "lastSecond": 29
+      }
+    },
+    "13": {
+      "cooldown": {
+        "attempts": 19,
+        "firstSecond": 211,
+        "lastSecond": 238
+      },
+      "steady": {
+        "attempts": 140,
+        "firstSecond": 30,
+        "lastSecond": 209
+      },
+      "warmup": {
+        "attempts": 22,
+        "firstSecond": 2,
+        "lastSecond": 28
+      }
+    },
+    "14": {
+      "cooldown": {
+        "attempts": 24,
+        "firstSecond": 210,
+        "lastSecond": 239
+      },
+      "steady": {
+        "attempts": 142,
+        "firstSecond": 30,
+        "lastSecond": 209
+      },
+      "warmup": {
+        "attempts": 22,
+        "firstSecond": 2,
+        "lastSecond": 29
+      }
+    },
+    "15": {
+      "cooldown": {
+        "attempts": 26,
+        "firstSecond": 210,
+        "lastSecond": 239
+      },
+      "steady": {
+        "attempts": 137,
+        "firstSecond": 30,
+        "lastSecond": 209
+      },
+      "warmup": {
+        "attempts": 24,
+        "firstSecond": 1,
+        "lastSecond": 29
+      }
+    },
+    "16": {
+      "cooldown": {
+        "attempts": 25,
+        "firstSecond": 211,
+        "lastSecond": 239
+      },
+      "steady": {
+        "attempts": 145,
+        "firstSecond": 30,
+        "lastSecond": 209
+      },
+      "warmup": {
+        "attempts": 24,
+        "firstSecond": 2,
+        "lastSecond": 29
+      }
+    },
+    "17": {
+      "cooldown": {
+        "attempts": 23,
+        "firstSecond": 210,
+        "lastSecond": 239
+      },
+      "steady": {
+        "attempts": 141,
+        "firstSecond": 30,
+        "lastSecond": 209
+      },
+      "warmup": {
+        "attempts": 21,
+        "firstSecond": 2,
+        "lastSecond": 28
+      }
+    },
+    "18": {
+      "cooldown": {
+        "attempts": 24,
+        "firstSecond": 210,
+        "lastSecond": 239
+      },
+      "steady": {
+        "attempts": 139,
+        "firstSecond": 30,
+        "lastSecond": 209
+      },
+      "warmup": {
+        "attempts": 21,
+        "firstSecond": 2,
+        "lastSecond": 29
+      }
+    },
+    "19": {
+      "cooldown": {
+        "attempts": 22,
+        "firstSecond": 210,
+        "lastSecond": 238
+      },
+      "steady": {
+        "attempts": 135,
+        "firstSecond": 31,
+        "lastSecond": 209
+      },
+      "warmup": {
+        "attempts": 23,
+        "firstSecond": 2,
+        "lastSecond": 29
+      }
+    },
+    "2": {
+      "cooldown": {
+        "attempts": 25,
+        "firstSecond": 211,
+        "lastSecond": 239
+      },
+      "steady": {
+        "attempts": 143,
+        "firstSecond": 30,
+        "lastSecond": 209
+      },
+      "warmup": {
+        "attempts": 23,
+        "firstSecond": 1,
+        "lastSecond": 29
+      }
+    },
+    "20": {
+      "cooldown": {
+        "attempts": 21,
+        "firstSecond": 210,
+        "lastSecond": 239
+      },
+      "steady": {
+        "attempts": 134,
+        "firstSecond": 31,
+        "lastSecond": 209
+      },
+      "warmup": {
+        "attempts": 22,
+        "firstSecond": 2,
+        "lastSecond": 29
+      }
+    },
+    "3": {
+      "cooldown": {
+        "attempts": 24,
+        "firstSecond": 210,
+        "lastSecond": 239
+      },
+      "steady": {
+        "attempts": 142,
+        "firstSecond": 30,
+        "lastSecond": 208
+      },
+      "warmup": {
+        "attempts": 24,
+        "firstSecond": 1,
+        "lastSecond": 29
+      }
+    },
+    "4": {
+      "cooldown": {
+        "attempts": 24,
+        "firstSecond": 210,
+        "lastSecond": 239
+      },
+      "steady": {
+        "attempts": 144,
+        "firstSecond": 30,
+        "lastSecond": 208
+      },
+      "warmup": {
+        "attempts": 24,
+        "firstSecond": 1,
+        "lastSecond": 29
+      }
+    },
+    "5": {
+      "cooldown": {
+        "attempts": 21,
+        "firstSecond": 210,
+        "lastSecond": 239
+      },
+      "steady": {
+        "attempts": 142,
+        "firstSecond": 30,
+        "lastSecond": 209
+      },
+      "warmup": {
+        "attempts": 24,
+        "firstSecond": 1,
+        "lastSecond": 29
+      }
+    },
+    "6": {
+      "cooldown": {
+        "attempts": 22,
+        "firstSecond": 211,
+        "lastSecond": 239
+      },
+      "steady": {
+        "attempts": 138,
+        "firstSecond": 30,
+        "lastSecond": 209
+      },
+      "warmup": {
+        "attempts": 25,
+        "firstSecond": 1,
+        "lastSecond": 29
+      }
+    },
+    "7": {
+      "cooldown": {
+        "attempts": 25,
+        "firstSecond": 210,
+        "lastSecond": 238
+      },
+      "steady": {
+        "attempts": 144,
+        "firstSecond": 30,
+        "lastSecond": 209
+      },
+      "warmup": {
+        "attempts": 23,
+        "firstSecond": 1,
+        "lastSecond": 28
+      }
+    },
+    "8": {
+      "cooldown": {
+        "attempts": 26,
+        "firstSecond": 210,
+        "lastSecond": 238
+      },
+      "steady": {
+        "attempts": 148,
+        "firstSecond": 30,
+        "lastSecond": 209
+      },
+      "warmup": {
+        "attempts": 23,
+        "firstSecond": 1,
+        "lastSecond": 29
+      }
+    },
+    "9": {
+      "cooldown": {
+        "attempts": 29,
+        "firstSecond": 210,
+        "lastSecond": 239
+      },
+      "steady": {
+        "attempts": 138,
+        "firstSecond": 30,
+        "lastSecond": 208
+      },
+      "warmup": {
+        "attempts": 24,
+        "firstSecond": 1,
+        "lastSecond": 29
+      }
+    }
+  },
+  "phases": {
+    "cooldown": 477,
+    "steady": 2813,
+    "warmup": 460
+  },
+  "profile": "measure",
+  "verdict": "PASS",
+  "writesAudited": 380
+}

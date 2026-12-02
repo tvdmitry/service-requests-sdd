@@ -1,0 +1,175 @@
+{
+  "changedRows": 0,
+  "changedSeedEvents": 0,
+  "clarification": {
+    "open": 1004,
+    "total": 1255
+  },
+  "comments": {
+    "INTERNAL": 5000,
+    "PUBLIC": 5000
+  },
+  "distinctMutatedRequests": 0,
+  "distribution": [
+    {
+      "count": 141,
+      "project_id": "00000000-0000-4000-8000-000000000101",
+      "service_code": "IT_SUPPORT",
+      "status": "ACCEPTED"
+    },
+    {
+      "count": 105,
+      "project_id": "00000000-0000-4000-8000-000000000102",
+      "service_code": "IT_SUPPORT",
+      "status": "ACCEPTED"
+    },
+    {
+      "count": 106,
+      "project_id": "00000000-0000-4000-8000-000000000101",
+      "service_code": "TRANSPORT",
+      "status": "ACCEPTED"
+    },
+    {
+      "count": 140,
+      "project_id": "00000000-0000-4000-8000-000000000102",
+      "service_code": "TRANSPORT",
+      "status": "ACCEPTED"
+    },
+    {
+      "count": 341,
+      "project_id": "00000000-0000-4000-8000-000000000101",
+      "service_code": "IT_SUPPORT",
+      "status": "IN_PROGRESS"
+    },
+    {
+      "count": 289,
+      "project_id": "00000000-0000-4000-8000-000000000102",
+      "service_code": "IT_SUPPORT",
+      "status": "IN_PROGRESS"
+    },
+    {
+      "count": 527,
+      "project_id": "00000000-0000-4000-8000-000000000101",
+      "service_code": "TRANSPORT",
+      "status": "IN_PROGRESS"
+    },
+    {
+      "count": 615,
+      "project_id": "00000000-0000-4000-8000-000000000102",
+      "service_code": "TRANSPORT",
+      "status": "IN_PROGRESS"
+    },
+    {
+      "count": 195,
+      "project_id": "00000000-0000-4000-8000-000000000101",
+      "service_code": "IT_SUPPORT",
+      "status": "NEW"
+    },
+    {
+      "count": 179,
+      "project_id": "00000000-0000-4000-8000-000000000102",
+      "service_code": "IT_SUPPORT",
+      "status": "NEW"
+    },
+    {
+      "count": 160,
+      "project_id": "00000000-0000-4000-8000-000000000101",
+      "service_code": "TRANSPORT",
+      "status": "NEW"
+    },
+    {
+      "count": 214,
+      "project_id": "00000000-0000-4000-8000-000000000102",
+      "service_code": "TRANSPORT",
+      "status": "NEW"
+    },
+    {
+      "count": 141,
+      "project_id": "00000000-0000-4000-8000-000000000101",
+      "service_code": "IT_SUPPORT",
+      "status": "REFUSED"
+    },
+    {
+      "count": 105,
+      "project_id": "00000000-0000-4000-8000-000000000102",
+      "service_code": "IT_SUPPORT",
+      "status": "REFUSED"
+    },
+    {
+      "count": 105,
+      "project_id": "00000000-0000-4000-8000-000000000101",
+      "service_code": "TRANSPORT",
+      "status": "REFUSED"
+    },
+    {
+      "count": 141,
+      "project_id": "00000000-0000-4000-8000-000000000102",
+      "service_code": "TRANSPORT",
+      "status": "REFUSED"
+    },
+    {
+      "count": 141,
+      "project_id": "00000000-0000-4000-8000-000000000101",
+      "service_code": "IT_SUPPORT",
+      "status": "WAITING_ACCEPTANCE"
+    },
+    {
+      "count": 105,
+      "project_id": "00000000-0000-4000-8000-000000000102",
+      "service_code": "IT_SUPPORT",
+      "status": "WAITING_ACCEPTANCE"
+    },
+    {
+      "count": 106,
+      "project_id": "00000000-0000-4000-8000-000000000101",
+      "service_code": "TRANSPORT",
+      "status": "WAITING_ACCEPTANCE"
+    },
+    {
+      "count": 140,
+      "project_id": "00000000-0000-4000-8000-000000000102",
+      "service_code": "TRANSPORT",
+      "status": "WAITING_ACCEPTANCE"
+    },
+    {
+      "count": 433,
+      "project_id": "00000000-0000-4000-8000-000000000101",
+      "service_code": "IT_SUPPORT",
+      "status": "WAITING_CLARIFICATION"
+    },
+    {
+      "count": 325,
+      "project_id": "00000000-0000-4000-8000-000000000102",
+      "service_code": "IT_SUPPORT",
+      "status": "WAITING_CLARIFICATION"
+    },
+    {
+      "count": 105,
+      "project_id": "00000000-0000-4000-8000-000000000101",
+      "service_code": "TRANSPORT",
+      "status": "WAITING_CLARIFICATION"
+    },
+    {
+      "count": 141,
+      "project_id": "00000000-0000-4000-8000-000000000102",
+      "service_code": "TRANSPORT",
+      "status": "WAITING_CLARIFICATION"
+    }
+  ],
+  "history": 28194,
+  "initialPromises": 4252,
+  "invalid": 0,
+  "openLate": 2411,
+  "receipts": [],
+  "requests": 5000,
+  "rescheduled": 608,
+  "roles": {
+    "EXECUTOR": 4,
+    "ORG_MANAGER": 4,
+    "REQUESTER": 8,
+    "SERVICE_MANAGER": 4
+  },
+  "terminalLate": 294,
+  "terminalOnTime": 690,
+  "unreceiptedEvents": 0
+}

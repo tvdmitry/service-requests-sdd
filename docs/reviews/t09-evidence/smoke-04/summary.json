@@ -1,0 +1,328 @@
+{
+  "aclChecks": {
+    "deliberate stale version": 4,
+    "private target": 16,
+    "private target/history": 16,
+    "restricted comment": 12,
+    "restricted overview": 16,
+    "visible history projection": 20
+  },
+  "endpoints": {
+    "answer": {
+      "attempts": 4,
+      "attemptsPerSecond": null,
+      "badContent": 0,
+      "errorCauses": {},
+      "httpErrorPct": 0.0,
+      "p50Ms": 194.889,
+      "p95Ms": 209.278,
+      "p99Ms": 210.829,
+      "sharePct": 2.0
+    },
+    "ask": {
+      "attempts": 4,
+      "attemptsPerSecond": null,
+      "badContent": 0,
+      "errorCauses": {},
+      "httpErrorPct": 0.0,
+      "p50Ms": 242.033,
+      "p95Ms": 416.896,
+      "p99Ms": 433.948,
+      "sharePct": 2.0
+    },
+    "assign": {
+      "attempts": 4,
+      "attemptsPerSecond": null,
+      "badContent": 0,
+      "errorCauses": {},
+      "httpErrorPct": 0.0,
+      "p50Ms": 267.419,
+      "p95Ms": 364.939,
+      "p99Ms": 378.679,
+      "sharePct": 2.0
+    },
+    "comment": {
+      "attempts": 8,
+      "attemptsPerSecond": null,
+      "badContent": 0,
+      "errorCauses": {},
+      "httpErrorPct": 0.0,
+      "p50Ms": 187.483,
+      "p95Ms": 365.093,
+      "p99Ms": 402.223,
+      "sharePct": 4.0
+    },
+    "detail": {
+      "attempts": 44,
+      "attemptsPerSecond": null,
+      "badContent": 0,
+      "errorCauses": {},
+      "httpErrorPct": 0.0,
+      "p50Ms": 117.499,
+      "p95Ms": 376.29,
+      "p99Ms": 403.209,
+      "sharePct": 22.0
+    },
+    "history": {
+      "attempts": 16,
+      "attemptsPerSecond": null,
+      "badContent": 0,
+      "errorCauses": {},
+      "httpErrorPct": 0.0,
+      "p50Ms": 181.258,
+      "p95Ms": 252.056,
+      "p99Ms": 370.077,
+      "sharePct": 8.0
+    },
+    "list": {
+      "attempts": 100,
+      "attemptsPerSecond": null,
+      "badContent": 0,
+      "errorCauses": {},
+      "httpErrorPct": 0.0,
+      "p50Ms": 190.638,
+      "p95Ms": 289.518,
+      "p99Ms": 356.175,
+      "sharePct": 50.0
+    },
+    "overview.COMPLETED": {
+      "attempts": 7,
+      "attemptsPerSecond": null,
+      "badContent": 0,
+      "errorCauses": {},
+      "httpErrorPct": 0.0,
+      "p50Ms": 82.046,
+      "p95Ms": 312.471,
+      "p99Ms": 321.479,
+      "sharePct": 3.5
+    },
+    "overview.LATE_COMPLETED": {
+      "attempts": 5,
+      "attemptsPerSecond": null,
+      "badContent": 0,
+      "errorCauses": {},
+      "httpErrorPct": 0.0,
+      "p50Ms": 291.334,
+      "p95Ms": 373.853,
+      "p99Ms": 380.161,
+      "sharePct": 2.5
+    },
+    "overview.OPEN": {
+      "attempts": 8,
+      "attemptsPerSecond": null,
+      "badContent": 0,
+      "errorCauses": {},
+      "httpErrorPct": 0.0,
+      "p50Ms": 251.609,
+      "p95Ms": 404.153,
+      "p99Ms": 412.826,
+      "sharePct": 4.0
+    }
+  },
+  "issues": [],
+  "operations": {
+    "detail": {
+      "attempts": 60,
+      "attemptsPerSecond": null,
+      "badContent": 0,
+      "errorCauses": {},
+      "httpErrorPct": 0.0,
+      "p50Ms": 131.023,
+      "p95Ms": 379.789,
+      "p99Ms": 403.097,
+      "sharePct": 30.0
+    },
+    "list": {
+      "attempts": 100,
+      "attemptsPerSecond": null,
+      "badContent": 0,
+      "errorCauses": {},
+      "httpErrorPct": 0.0,
+      "p50Ms": 190.638,
+      "p95Ms": 289.518,
+      "p99Ms": 356.175,
+      "sharePct": 50.0
+    },
+    "overview": {
+      "attempts": 20,
+      "attemptsPerSecond": null,
+      "badContent": 0,
+      "errorCauses": {},
+      "httpErrorPct": 0.0,
+      "p50Ms": 239.8,
+      "p95Ms": 385.568,
+      "p99Ms": 409.109,
+      "sharePct": 10.0
+    },
+    "write": {
+      "attempts": 20,
+      "attemptsPerSecond": null,
+      "badContent": 0,
+      "errorCauses": {},
+      "httpErrorPct": 0.0,
+      "p50Ms": 198.959,
+      "p95Ms": 412.84,
+      "p99Ms": 433.137,
+      "sharePct": 10.0
+    }
+  },
+  "overall": {
+    "attempts": 200,
+    "attemptsPerSecond": null,
+    "badContent": 0,
+    "errorCauses": {},
+    "httpErrorPct": 0.0,
+    "p50Ms": 185.849,
+    "p95Ms": 378.778,
+    "p99Ms": 411.54,
+    "sharePct": 100.0
+  },
+  "participation": {
+    "1": {
+      "smoke": {
+        "attempts": 10,
+        "firstSecond": 0,
+        "lastSecond": 0
+      }
+    },
+    "10": {
+      "smoke": {
+        "attempts": 10,
+        "firstSecond": 0,
+        "lastSecond": 0
+      }
+    },
+    "11": {
+      "smoke": {
+        "attempts": 10,
+        "firstSecond": 0,
+        "lastSecond": 0
+      }
+    },
+    "12": {
+      "smoke": {
+        "attempts": 10,
+        "firstSecond": 0,
+        "lastSecond": 0
+      }
+    },
+    "13": {
+      "smoke": {
+        "attempts": 10,
+        "firstSecond": 0,
+        "lastSecond": 0
+      }
+    },
+    "14": {
+      "smoke": {
+        "attempts": 10,
+        "firstSecond": 0,
+        "lastSecond": 0
+      }
+    },
+    "15": {
+      "smoke": {
+        "attempts": 10,
+        "firstSecond": 0,
+        "lastSecond": 0
+      }
+    },
+    "16": {
+      "smoke": {
+        "attempts": 10,
+        "firstSecond": 0,
+        "lastSecond": 0
+      }
+    },
+    "17": {
+      "smoke": {
+        "attempts": 10,
+        "firstSecond": 0,
+        "lastSecond": 0
+      }
+    },
+    "18": {
+      "smoke": {
+        "attempts": 10,
+        "firstSecond": 0,
+        "lastSecond": 0
+      }
+    },
+    "19": {
+      "smoke": {
+        "attempts": 10,
+        "firstSecond": 0,
+        "lastSecond": 0
+      }
+    },
+    "2": {
+      "smoke": {
+        "attempts": 10,
+        "firstSecond": 0,
+        "lastSecond": 0
+      }
+    },
+    "20": {
+      "smoke": {
+        "attempts": 10,
+        "firstSecond": 0,
+        "lastSecond": 0
+      }
+    },
+    "3": {
+      "smoke": {
+        "attempts": 10,
+        "firstSecond": 0,
+        "lastSecond": 0
+      }
+    },
+    "4": {
+      "smoke": {
+        "attempts": 10,
+        "firstSecond": 0,
+        "lastSecond": 0
+      }
+    },
+    "5": {
+      "smoke": {
+        "attempts": 10,
+        "firstSecond": 0,
+        "lastSecond": 0
+      }
+    },
+    "6": {
+      "smoke": {
+        "attempts": 10,
+        "firstSecond": 0,
+        "lastSecond": 0
+      }
+    },
+    "7": {
+      "smoke": {
+        "attempts": 10,
+        "firstSecond": 0,
+        "lastSecond": 0
+      }
+    },
+    "8": {
+      "smoke": {
+        "attempts": 10,
+        "firstSecond": 0,
+        "lastSecond": 0
+      }
+    },
+    "9": {
+      "smoke": {
+        "attempts": 10,
+        "firstSecond": 0,
+        "lastSecond": 0
+      }
+    }
+  },
+  "phases": {
+    "smoke": 200
+  },
+  "profile": "smoke",
+  "verdict": "PASS",
+  "writesAudited": 20
+}

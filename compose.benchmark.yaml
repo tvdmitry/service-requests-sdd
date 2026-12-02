@@ -1,0 +1,13 @@
+services:
+  app:
+    cpus: 3
+    mem_limit: 1536m
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/service_requests?ApplicationName=t09_app
+  db:
+    cpus: 2
+    mem_limit: 1g
+    command: ["postgres", "-c", "shared_preload_libraries=pg_stat_statements"]
+  k6:
+    cpus: 2
+    mem_limit: 768m

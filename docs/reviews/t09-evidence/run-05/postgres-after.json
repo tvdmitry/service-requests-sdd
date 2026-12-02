@@ -1,0 +1,37 @@
+{
+  "db": {
+    "active_time": 48510.714,
+    "blk_read_time": 0,
+    "blk_write_time": 0,
+    "blks_hit": 19632184,
+    "blks_read": 469,
+    "checksum_failures": null,
+    "checksum_last_failure": null,
+    "conflicts": 0,
+    "deadlocks": 0,
+    "idle_in_transaction_time": 6294.919,
+    "numbackends": 11,
+    "session_time": 2638576.068,
+    "sessions": 134,
+    "sessions_abandoned": 0,
+    "sessions_fatal": 0,
+    "sessions_killed": 0,
+    "temp_bytes": 14070384,
+    "temp_files": 3,
+    "tup_deleted": 309,
+    "tup_fetched": 4050365,
+    "tup_inserted": 87261,
+    "tup_returned": 180839758,
+    "tup_updated": 5578,
+    "xact_commit": 20481,
+    "xact_rollback": 0
+  },
+  "pool": {
+    "active": 0,
+    "blocked": 0,
+    "idleInTransaction": 0,
+    "total": 10,
+    "waitingForLock": 0
+  },
+  "utc": "2026-12-02T18:11:59.245099+00:00"
+}
