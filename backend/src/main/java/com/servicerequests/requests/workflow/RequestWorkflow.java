@@ -28,6 +28,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 class RequestWorkflow {
   private static final String CREATE = "create";
+  private static final String COMMENT = "comment";
   private final RequestStore store;
   private final Accounts accounts;
   private final AssigneeCatalog assignees;
@@ -157,7 +158,7 @@ class RequestWorkflow {
     if (!action.allows(currentActor.role())) throw new AccessDeniedException("Action forbidden");
     var asOf = now();
     if (request.version() != input.expectedVersion()) throw ApiProblem.staleVersion();
-    if (!action.from.equals(request.status())) throw ApiProblem.notAllowedState();
+    if (!action.allows(request)) throw ApiProblem.notAllowedState();
     if (input.resultId() != null && !input.resultId().equals(request.result().id())) {
       throw ApiProblem.staleTarget();
     }
@@ -174,16 +175,22 @@ class RequestWorkflow {
         clarificationId = entityId;
       }
       case ANSWER ->
-          clarificationId = store.answerClarification(requestId, currentActor.id(), asOf);
+          clarificationId = store.closeClarification(requestId, currentActor.id(), null, asOf);
       case SUBMIT_RESULT -> {
         resultId = entityId;
         audit.put(
             "revisionNumber",
             store.submitResult(requestId, resultId, currentActor.id(), asOf, input.message()));
       }
-      case ACCEPT -> {
+      case ACCEPT, REFUSE -> {
+        boolean refused = action == RequestTransition.Action.REFUSE;
         var due = request.requestedDueAt();
-        outcome = new RequestViews.Outcome(asOf, due, "REQUESTED", asOf.isAfter(due));
+        outcome =
+            new RequestViews.Outcome(
+                asOf, due, "REQUESTED", asOf.isAfter(due), refused ? input.message() : null);
+        if (refused && "WAITING_CLARIFICATION".equals(request.status())) {
+          clarificationId = store.closeClarification(requestId, null, currentActor.id(), asOf);
+        }
         audit.put("effectiveDueAt", CreateRequest.timestamp(outcome.effectiveDueAt()));
         audit.put("dueKind", outcome.dueKind());
         audit.put("terminalLate", outcome.late());
@@ -209,13 +216,51 @@ class RequestWorkflow {
     return mutation(receipt, currentActor, store.detail(currentActor, requestId), asOf, false);
   }
 
+  @Transactional(isolation = Isolation.READ_COMMITTED)
+  public RequestViews.Mutation comment(
+      Account actor, UUID requestId, UUID key, RequestComment input, UUID correlationId) {
+    var receipt =
+        new RequestStore.Receipt(
+            requestId,
+            UUID.randomUUID(),
+            fingerprint(serialize(input.canonical(requestId))),
+            UUID.randomUUID());
+    if (!store.reserve(actor, COMMENT, key, receipt)) {
+      return replay(actor, COMMENT, key, receipt);
+    }
+
+    store.lock(actor, requestId);
+    var currentActor = current(actor);
+    var request = store.detail(currentActor, requestId);
+    if (!input.allowedFor(currentActor.role()))
+      throw new AccessDeniedException("Comment forbidden");
+    var asOf = now();
+    if (request.outcome() != null) throw ApiProblem.notAllowedState();
+
+    store.comment(
+        currentActor,
+        receipt,
+        input,
+        asOf,
+        serialize(
+            Map.of(
+                "commentId",
+                receipt.entityId(),
+                "visibility",
+                input.visibility(),
+                "text",
+                input.text())),
+        correlationId);
+    return mutation(receipt, currentActor, request, asOf, false);
+  }
+
   private RequestViews.Mutation replay(
       Account actor, String operation, UUID key, RequestStore.Receipt proposed) {
     var committed = store.receipt(actor, operation, key);
     store.lock(actor, committed.requestId());
     var currentActor = current(actor);
     var request = store.detail(currentActor, committed.requestId());
-    if (!store.visibleEvent(committed)) throw ApiProblem.notFound();
+    if (!store.visibleEvent(currentActor, committed)) throw ApiProblem.notFound();
     // RG-06: the incoming target must also be readable before reporting a conflicting key.
     if (!CREATE.equals(operation) && !proposed.requestId().equals(committed.requestId())) {
       store.detail(currentActor, proposed.requestId());
@@ -248,7 +293,7 @@ class RequestWorkflow {
   @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
   public RequestViews.Page<RequestViews.Event> history(Account actor, UUID id, RequestQuery query) {
     store.detail(actor, id);
-    return store.history(id, query);
+    return store.history(actor, id, query);
   }
 
   private RequestViews.Mutation mutation(

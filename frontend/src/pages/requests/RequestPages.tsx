@@ -24,6 +24,7 @@ const statuses = {
   WAITING_CLARIFICATION: "На уточнении",
   WAITING_ACCEPTANCE: "На приёмке",
   ACCEPTED: "Принята",
+  REFUSED: "Отказано",
 };
 const actions = {
   ASSIGN: "Назначить исполнителя",
@@ -242,7 +243,9 @@ function RequestDetails({ detail }: { detail: Detail }) {
         <dd>{date(detail.effectiveDueAt)}</dd>
         {detail.terminalAt && (
           <>
-            <dt>Время приёмки</dt>
+            <dt>
+              {detail.status === "REFUSED" ? "Время отказа" : "Время приёмки"}
+            </dt>
             <dd>
               {date(detail.terminalAt)}
               {detail.terminalLate && " · с опозданием"}
@@ -253,6 +256,12 @@ function RequestDetails({ detail }: { detail: Detail }) {
         <dd>{date(detail.asOf)}</dd>
       </dl>
       <RequestAttention row={detail} />
+      {detail.refusalReason && (
+        <section aria-labelledby="request-refusal">
+          <h3 id="request-refusal">Причина отказа</h3>
+          <p className="request-description">{detail.refusalReason}</p>
+        </section>
+      )}
       {detail.result && (
         <section aria-labelledby="request-result">
           <h3 id="request-result">Результат</h3>
@@ -355,7 +364,13 @@ function RequestHistory({ id }: { id: string }) {
             <ol className="request-history">
               {result.data.items.map((event) => (
                 <li key={event.id}>
-                  <strong>{eventNames[event.type]}</strong>
+                  <strong>
+                    {event.type === "COMMENT_ADDED"
+                      ? event.details.visibility === "INTERNAL"
+                        ? "Внутренний комментарий"
+                        : "Публичный комментарий"
+                      : eventNames[event.type]}
+                  </strong>
                   <span>
                     {date(event.at)} · {event.actorName}
                   </span>
@@ -398,6 +413,7 @@ const eventNames = {
   RESULT_SUBMITTED: "Передан результат",
   RETURNED: "Результат возвращён",
   ACCEPTED: "Результат принят",
+  REFUSED: "В заявке отказано",
 };
 
 function HistoryDetails({ event }: { event: RequestEvent }) {
@@ -418,6 +434,7 @@ function HistoryDetails({ event }: { event: RequestEvent }) {
       );
     case "CLARIFICATION_ASKED":
     case "CLARIFICATION_ANSWERED":
+    case "COMMENT_ADDED":
       return <span className="request-description">{event.details.text}</span>;
     case "RESULT_SUBMITTED":
       return (
@@ -431,11 +448,18 @@ function HistoryDetails({ event }: { event: RequestEvent }) {
         <span className="request-description">{event.details.reason}</span>
       );
     case "ACCEPTED":
+    case "REFUSED":
       return (
-        <span>
-          {event.details.terminalLate ? "С опозданием" : "В срок"} ·{" "}
-          {dueKinds[event.details.dueKind]} {date(event.details.effectiveDueAt)}
-        </span>
+        <>
+          {event.type === "REFUSED" && (
+            <span className="request-description">{event.details.reason}</span>
+          )}
+          <span>
+            {event.details.terminalLate ? "С опозданием" : "В срок"} ·{" "}
+            {dueKinds[event.details.dueKind]}{" "}
+            {date(event.details.effectiveDueAt)}
+          </span>
+        </>
       );
   }
 }

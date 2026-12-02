@@ -140,7 +140,9 @@ class RequestCreationIT {
     assertThat(detail.path("nextAction").path("role").asText()).isEqualTo("SERVICE_MANAGER");
     assertThat(detail.path("blockedReason").asText()).isEqualTo("UNASSIGNED");
     assertThat(detail.path("attention").isEmpty()).isTrue();
-    assertThat(detail.path("availableActions").isEmpty()).isTrue();
+    assertThat(detail.path("availableActions"))
+        .extracting(JsonNode::asText)
+        .containsExactly("comment");
     assertThat(detail.path("contacts").path("author").path("email").asText())
         .isEqualTo("requester@demo.invalid");
     assertThat(detail.path("durations").isNull()).isTrue();
@@ -556,7 +558,7 @@ class RequestCreationIT {
     assertThat(body(assigned).at("/entityId").isNull()).isTrue();
     assertThat(body(get(path, originalExecutor)).path("availableActions"))
         .extracting(JsonNode::asText)
-        .containsExactly("ask", "submit_result");
+        .containsExactly("ask", "submit_result", "comment");
     assertThat(ids(get(REQUESTS + "?status=IN_PROGRESS&size=100", originalExecutor))).contains(id);
     assertError(
         action(
@@ -1298,6 +1300,435 @@ class RequestCreationIT {
         action(manager, id, "submit_result", key, Map.of("expectedVersion", 2, "text", "Другое")),
         HttpStatus.CONFLICT,
         "IDEMPOTENCY_CONFLICT");
+  }
+
+  @Test
+  void t05bRefusalUsesTheEffectiveDeadlineAndClosesClarificationAtTheSameInstant() {
+    var author = signIn("requester");
+    var manager = signIn("manager.it");
+    var due = Instant.parse("2026-12-02T15:00:00.000Z");
+    for (long offset : List.of(-1L, 0L, 1L)) {
+      BUSINESS_TIME.set(Instant.parse(NOW));
+      String id = assignedIt(author, manager);
+      advance(1, ChronoUnit.HOURS);
+      String interval =
+          transition(manager, id, "ask", Map.of("expectedVersion", 2, "text", "Вопрос"))
+              .path("entityId")
+              .asText();
+      assertThat(
+              comment(
+                      author,
+                      id,
+                      UUID.randomUUID(),
+                      Map.of("text", "Реплика", "visibility", "PUBLIC"))
+                  .getStatusCode())
+          .isEqualTo(HttpStatus.CREATED);
+      assertThat(body(get(REQUESTS + "/" + id, manager)).path("version").asInt()).isEqualTo(3);
+      assertThat(
+              count(
+                  "SELECT count(*) FROM clarification_intervals WHERE id = ? AND end_at IS NULL",
+                  UUID.fromString(interval)))
+          .isEqualTo(1);
+      BUSINESS_TIME.set(due.plusMillis(offset));
+      var key = UUID.randomUUID();
+      var input = Map.<String, Object>of("expectedVersion", 3, "reason", "  Нет запчастей  ");
+      var refused = action(manager, id, "refuse", key, input);
+      assertThat(refused.getStatusCode()).isEqualTo(HttpStatus.OK);
+      var detail = body(get(REQUESTS + "/" + id, author));
+      assertThat(detail.path("status").asText()).isEqualTo("REFUSED");
+      assertThat(detail.path("version").asInt()).isEqualTo(4);
+      assertThat(detail.path("refusalReason").asText()).isEqualTo("Нет запчастей");
+      assertThat(Instant.parse(detail.path("terminalAt").asText()))
+          .isEqualTo(due.plusMillis(offset));
+      assertThat(detail.path("terminalLate").booleanValue()).isEqualTo(offset > 0);
+      assertThat(detail.path("openLate").asBoolean()).isFalse();
+      assertThat(detail.path("nextAction").isNull()).isTrue();
+      assertThat(detail.path("availableActions").isEmpty()).isTrue();
+      assertThat(
+              count(
+                  """
+          SELECT count(*) FROM clarification_intervals c JOIN requests r ON r.id = c.request_id
+          WHERE c.id = ? AND c.end_at = r.terminal_at AND c.answered_by IS NULL
+          """,
+                  UUID.fromString(interval)))
+          .isEqualTo(1);
+      advance(8, ChronoUnit.HOURS);
+      var durations = body(get(REQUESTS + "/" + id, manager)).path("durations");
+      assertThat(durations.path("calendarMs").asLong()).isEqualTo(10_800_000 + offset);
+      assertThat(durations.path("clarificationMs").asLong()).isEqualTo(7_200_000 + offset);
+      assertThat(durations.path("calendarWithoutClarificationMs").asLong()).isEqualTo(3_600_000);
+      var history = body(get(REQUESTS + "/" + id + "/history", author));
+      assertThat(history.path("total").asInt()).isEqualTo(5);
+      assertThat(history.at("/items/4/type").asText()).isEqualTo("REFUSED");
+      assertThat(history.at("/items/4/details/intervalId").asText()).isEqualTo(interval);
+      assertThat(history.at("/items/4/details/reason").asText()).isEqualTo("Нет запчастей");
+      assertThat(history.at("/items/4/details/dueKind").asText()).isEqualTo("REQUESTED");
+      assertThat(history.at("/items/4/details/terminalLate").booleanValue()).isEqualTo(offset > 0);
+      var replay =
+          action(
+              manager, id, "refuse", key, Map.of("reason", "Нет запчастей", "expectedVersion", 3));
+      assertThat(replay.getStatusCode()).isEqualTo(HttpStatus.OK);
+      assertThat(body(replay).path("replayed").asBoolean()).isTrue();
+      assertThat(body(replay).path("eventId")).isEqualTo(body(refused).path("eventId"));
+      assertThat(body(replay).path("entityId").isNull()).isTrue();
+      assertThat(ids(get(REQUESTS + "?status=REFUSED", manager))).contains(id);
+      assertThat(ids(get(REQUESTS + "?status=REFUSED&openLate=true", manager))).doesNotContain(id);
+      assertError(
+          comment(author, id, UUID.randomUUID(), Map.of("text", "Поздно", "visibility", "PUBLIC")),
+          HttpStatus.CONFLICT,
+          "NOT_ALLOWED_STATE");
+      assertError(
+          action(
+              author,
+              id,
+              "answer",
+              UUID.randomUUID(),
+              Map.of("text", "Поздно", "expectedVersion", 4)),
+          HttpStatus.CONFLICT,
+          "NOT_ALLOWED_STATE");
+    }
+  }
+
+  @Test
+  void t05bRefusalRequiresTheServiceManagerAndNoPriorResult() {
+    var author = signIn("requester");
+    var manager = signIn("manager.it");
+    var executor = signIn("executor.it");
+    var org = signIn("org.manager");
+    var foreign = signIn("manager.transport");
+    String id = assignedIt(author, manager);
+    var input = Map.<String, Object>of("expectedVersion", 2, "reason", "Причина");
+    assertError(
+        action(foreign, id, "refuse", UUID.randomUUID(), input), HttpStatus.NOT_FOUND, "NOT_FOUND");
+    for (var client : List.of(author, executor, org)) {
+      assertError(
+          action(client, id, "refuse", UUID.randomUUID(), input),
+          HttpStatus.FORBIDDEN,
+          "FORBIDDEN");
+    }
+    for (String invalid : List.of("  ", "🔧".repeat(2001))) {
+      assertFieldError(
+          action(
+              manager,
+              id,
+              "refuse",
+              UUID.randomUUID(),
+              Map.of("expectedVersion", 2, "reason", invalid)),
+          "reason");
+    }
+    String revision =
+        transition(manager, id, "submit_result", Map.of("expectedVersion", 2, "text", "Решение"))
+            .path("entityId")
+            .asText();
+    assertError(
+        action(
+            manager,
+            id,
+            "refuse",
+            UUID.randomUUID(),
+            Map.of("expectedVersion", 3, "reason", "Причина")),
+        HttpStatus.CONFLICT,
+        "NOT_ALLOWED_STATE");
+    transition(
+        author,
+        id,
+        "return",
+        Map.of("expectedVersion", 3, "resultId", revision, "reason", "Доработка"));
+    assertError(
+        action(
+            manager,
+            id,
+            "refuse",
+            UUID.randomUUID(),
+            Map.of("expectedVersion", 4, "reason", "Причина")),
+        HttpStatus.CONFLICT,
+        "NOT_ALLOWED_STATE");
+    assertThat(body(get(REQUESTS + "/" + id, manager)).path("availableActions").toString())
+        .doesNotContain("refuse");
+    var activeRefusal = transition(manager, assignedIt(author, manager), "refuse", input);
+    assertThat(activeRefusal.at("/request/status").asText()).isEqualTo("REFUSED");
+    String newRequest = createItForAssignment(author);
+    var refused =
+        transition(
+            manager,
+            newRequest,
+            "refuse",
+            Map.of("expectedVersion", 1, "reason", "🔧".repeat(2000)));
+    assertThat(refused.at("/request/status").asText()).isEqualTo("REFUSED");
+    assertThat(refused.at("/request/contacts/assignee").isNull()).isTrue();
+    assertThat(refused.at("/request/refusalReason").asText()).isEqualTo("🔧".repeat(2000));
+  }
+
+  @Test
+  void t05bCommentVisibilityAppliesBeforePaginationAndOnReplayAfterReassignment() {
+    var author = signIn("requester");
+    var manager = signIn("manager.it");
+    var executor = signIn("executor.it");
+    var successor = signIn("executor.it.second");
+    var org = signIn("org.manager");
+    var foreign = signIn("manager.transport");
+    String id = assignedIt(author, manager);
+    String path = REQUESTS + "/" + id;
+    var authorDetail = body(get(path, author));
+    var authorHistory = body(get(path + "/history?size=1&page=2", author));
+    var key = UUID.randomUUID();
+    var internal =
+        Map.<String, Object>of("text", "  Внутренняя реплика  ", "visibility", "INTERNAL");
+    assertError(
+        comment(author, id, UUID.randomUUID(), internal), HttpStatus.FORBIDDEN, "FORBIDDEN");
+    assertError(comment(org, id, UUID.randomUUID(), internal), HttpStatus.FORBIDDEN, "FORBIDDEN");
+    assertError(
+        comment(foreign, id, UUID.randomUUID(), internal), HttpStatus.NOT_FOUND, "NOT_FOUND");
+    assertError(
+        comment(new Client(executor.cookie(), null), id, UUID.randomUUID(), internal),
+        HttpStatus.FORBIDDEN,
+        "CSRF_INVALID");
+    assertError(comment(executor, id, null, internal), HttpStatus.BAD_REQUEST, "BAD_REQUEST");
+    assertFieldError(
+        comment(executor, id, UUID.randomUUID(), Map.of("text", "Текст", "visibility", "private")),
+        "visibility");
+    assertFieldError(
+        comment(
+            executor,
+            id,
+            UUID.randomUUID(),
+            Map.of("text", "Текст", "visibility", "PUBLIC", "expectedVersion", 2)),
+        "expectedVersion");
+    assertFieldError(
+        comment(executor, id, UUID.randomUUID(), Map.of("text", " ", "visibility", "PUBLIC")),
+        "text");
+    var created = comment(executor, id, key, internal);
+    assertThat(created.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+    var receipt = body(created);
+    assertThat(receipt.path("replayed").asBoolean()).isFalse();
+    assertThat(receipt.at("/request/version").asInt()).isEqualTo(2);
+    assertThat(body(get(path, author))).isEqualTo(authorDetail);
+    assertThat(body(get(path + "/history?size=1&page=2", author))).isEqualTo(authorHistory);
+    for (var reader : List.of(executor, manager, org)) {
+      var event = body(get(path + "/history?size=1&page=2", reader));
+      assertThat(event.path("total").asInt()).isEqualTo(3);
+      assertThat(event.at("/items/0/type").asText()).isEqualTo("COMMENT_ADDED");
+      assertThat(event.at("/items/0/id")).isEqualTo(receipt.path("eventId"));
+      var visible = event.at("/items/0/details");
+      assertThat(visible.size()).isEqualTo(3);
+      assertThat(visible.path("commentId")).isEqualTo(receipt.path("entityId"));
+      assertThat(visible.path("text").asText()).isEqualTo("Внутренняя реплика");
+      assertThat(visible.path("visibility").asText()).isEqualTo("INTERNAL");
+    }
+    assertThat(body(get(path, org)).path("availableActions").isEmpty()).isTrue();
+    var normalized = Map.<String, Object>of("visibility", "INTERNAL", "text", "Внутренняя реплика");
+    var retry = comment(executor, id, key, normalized);
+    assertThat(retry.getStatusCode()).isEqualTo(HttpStatus.OK);
+    assertThat(body(retry).path("replayed").asBoolean()).isTrue();
+    assertThat(body(retry).path("eventId")).isEqualTo(receipt.path("eventId"));
+    assertThat(body(retry).path("entityId")).isEqualTo(receipt.path("entityId"));
+    assertError(
+        comment(executor, id, key, Map.of("text", "Внутренняя реплика", "visibility", "PUBLIC")),
+        HttpStatus.CONFLICT,
+        "IDEMPOTENCY_CONFLICT");
+    assertError(
+        comment(executor, createItForAssignment(author), key, normalized),
+        HttpStatus.NOT_FOUND,
+        "NOT_FOUND");
+    var publicKey = UUID.randomUUID();
+    var publicBody = Map.<String, Object>of("text", "Публичная реплика", "visibility", "PUBLIC");
+    assertThat(comment(author, id, publicKey, publicBody).getStatusCode())
+        .isEqualTo(HttpStatus.CREATED);
+    var publicPage = body(get(path + "/history?size=1&page=2", author));
+    assertThat(publicPage.path("total").asInt()).isEqualTo(3);
+    assertThat(publicPage.at("/items/0/details/text").asText()).isEqualTo("Публичная реплика");
+    transition(manager, id, "reassign", assignment(SECOND_IT_EXECUTOR, 2));
+    assertError(comment(executor, id, key, normalized), HttpStatus.NOT_FOUND, "NOT_FOUND");
+    assertError(get(path + "/history", executor), HttpStatus.NOT_FOUND, "NOT_FOUND");
+    assertThat(body(get(path + "/history", successor)).at("/items/2/details/commentId"))
+        .isEqualTo(receipt.path("entityId"));
+    transition(manager, id, "refuse", Map.of("expectedVersion", 3, "reason", "Закрываем"));
+    var terminalReplay = comment(author, id, publicKey, publicBody);
+    assertThat(terminalReplay.getStatusCode()).isEqualTo(HttpStatus.OK);
+    assertThat(body(terminalReplay).at("/request/status").asText()).isEqualTo("REFUSED");
+    assertThat(body(terminalReplay).toString()).doesNotContain(receipt.path("entityId").asText());
+  }
+
+  @Test
+  void t05bCommitFailureRollsBackCommentAndRefusalAndAllowsRetry() {
+    var author = signIn("requester");
+    var manager = signIn("manager.it");
+    String id = assignedIt(author, manager);
+    var interval =
+        transition(manager, id, "ask", Map.of("expectedVersion", 2, "text", "Вопрос"))
+            .path("entityId")
+            .asText();
+    var commentKey = UUID.randomUUID();
+    var refusalKey = UUID.randomUUID();
+    var commentBody = Map.<String, Object>of("text", "Ответ в обсуждении", "visibility", "PUBLIC");
+    var reason = Map.<String, Object>of("reason", "Закрываем", "expectedVersion", 3);
+    jdbc.execute(
+        """
+        CREATE FUNCTION fail_discussion_test() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            RAISE EXCEPTION 'synthetic discussion commit failure';
+        END;
+        $$;
+        CREATE CONSTRAINT TRIGGER fail_discussion_test AFTER INSERT ON request_events
+        DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+        WHEN (NEW.type IN ('COMMENT_ADDED', 'REFUSED')) EXECUTE FUNCTION fail_discussion_test();
+        """);
+    try {
+      assertError(
+          comment(author, id, commentKey, commentBody),
+          HttpStatus.INTERNAL_SERVER_ERROR,
+          "INTERNAL_ERROR");
+      assertError(
+          action(manager, id, "refuse", refusalKey, reason),
+          HttpStatus.INTERNAL_SERVER_ERROR,
+          "INTERNAL_ERROR");
+      assertThat(count("SELECT count(*) FROM comments WHERE request_id = ?", UUID.fromString(id)))
+          .isZero();
+      assertThat(
+              count(
+                  "SELECT count(*) FROM idempotency_records WHERE key IN (?, ?)",
+                  commentKey,
+                  refusalKey))
+          .isZero();
+      assertThat(
+              count(
+                  "SELECT count(*) FROM clarification_intervals WHERE id = ? AND end_at IS NULL",
+                  UUID.fromString(interval)))
+          .isEqualTo(1);
+      var persisted = body(get(REQUESTS + "/" + id, manager));
+      assertThat(persisted.path("version").asInt()).isEqualTo(3);
+      assertThat(persisted.path("status").asText()).isEqualTo("WAITING_CLARIFICATION");
+      assertThat(body(get(REQUESTS + "/" + id + "/history", manager)).path("total").asInt())
+          .isEqualTo(3);
+    } finally {
+      jdbc.execute(
+          "DROP TRIGGER fail_discussion_test ON request_events; DROP FUNCTION fail_discussion_test()");
+    }
+    assertThat(comment(author, id, commentKey, commentBody).getStatusCode())
+        .isEqualTo(HttpStatus.CREATED);
+    assertThat(action(manager, id, "refuse", refusalKey, reason).getStatusCode())
+        .isEqualTo(HttpStatus.OK);
+    assertThat(body(get(REQUESTS + "/" + id + "/history", manager)).path("total").asInt())
+        .isEqualTo(5);
+  }
+
+  @Test
+  void t05bSerializesDiscussionWithAnswerRefusalAndReassignmentInBothOrders() throws Exception {
+    var author = signIn("requester");
+    var manager = signIn("manager.it");
+    var executor = signIn("executor.it");
+    jdbc.execute(
+        """
+        CREATE FUNCTION wait_for_discussion_test() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            PERFORM pg_advisory_xact_lock(4074);
+            RETURN NEW;
+        END;
+        $$;
+        CREATE TRIGGER wait_for_discussion_test BEFORE INSERT ON request_events
+        FOR EACH ROW WHEN (NEW.type IN ('CLARIFICATION_ANSWERED', 'REFUSED', 'COMMENT_ADDED', 'REASSIGNED'))
+        EXECUTE FUNCTION wait_for_discussion_test();
+        """);
+    try (var pool = Executors.newFixedThreadPool(2);
+        Connection barrier = dataSource.getConnection()) {
+      barrier.setAutoCommit(false);
+      for (var pair :
+          List.of(
+              List.of("answer", "refuse"),
+              List.of("comment", "refuse"),
+              List.of("comment", "reassign"),
+              List.of("comment", "comment"))) {
+        int orders = pair.getFirst().equals(pair.getLast()) ? 1 : 2;
+        for (int order = 0; order < orders; order++) {
+          String first = pair.get(order);
+          String second = pair.get(1 - order);
+          String id = assignedIt(author, manager);
+          transition(manager, id, "ask", Map.of("expectedVersion", 2, "text", "Вопрос"));
+          var key = UUID.randomUUID();
+          boolean retry = first.equals(second);
+          var followerKey = retry ? key : UUID.randomUUID();
+          try {
+            try (var statement = barrier.createStatement()) {
+              statement.execute("SELECT pg_advisory_xact_lock(4074)");
+            }
+            var winner =
+                pool.submit(() -> discussionCommand(first, id, key, author, manager, executor));
+            awaitWait("advisory");
+            var follower =
+                pool.submit(
+                    () -> discussionCommand(second, id, followerKey, author, manager, executor));
+            awaitWait("transactionid");
+            barrier.commit();
+            var won = winner.get(10, TimeUnit.SECONDS);
+            assertThat(won.getStatusCode())
+                .isEqualTo(first.equals("comment") ? HttpStatus.CREATED : HttpStatus.OK);
+            var followed = follower.get(10, TimeUnit.SECONDS);
+            if (retry) {
+              assertThat(followed.getStatusCode()).isEqualTo(HttpStatus.OK);
+              assertThat(body(followed).path("replayed").asBoolean()).isTrue();
+              assertThat(body(followed).path("eventId")).isEqualTo(body(won).path("eventId"));
+              assertThat(body(followed).path("entityId")).isEqualTo(body(won).path("entityId"));
+            } else if (first.equals("comment")) {
+              assertThat(followed.getStatusCode()).isEqualTo(HttpStatus.OK);
+            } else {
+              boolean lostAccess = first.equals("reassign");
+              assertError(
+                  followed,
+                  lostAccess ? HttpStatus.NOT_FOUND : HttpStatus.CONFLICT,
+                  lostAccess
+                      ? "NOT_FOUND"
+                      : second.equals("comment") ? "NOT_ALLOWED_STATE" : "STALE_VERSION");
+              assertThat(
+                      count("SELECT count(*) FROM idempotency_records WHERE key = ?", followerKey))
+                  .isZero();
+            }
+            var stored = body(get(REQUESTS + "/" + id, manager));
+            assertThat(stored.path("version").asInt()).isEqualTo(retry ? 3 : 4);
+            assertThat(body(get(REQUESTS + "/" + id + "/history", manager)).path("total").asInt())
+                .isEqualTo(first.equals("comment") && !retry ? 5 : 4);
+            assertThat(
+                    count(
+                        "SELECT count(*) FROM comments WHERE request_id = ?", UUID.fromString(id)))
+                .isEqualTo(first.equals("comment") ? 1 : 0);
+            assertThat(
+                    count(
+                        "SELECT count(*) FROM clarification_intervals WHERE request_id = ? AND end_at IS NOT NULL",
+                        UUID.fromString(id)))
+                .isEqualTo(pair.contains("refuse") ? 1 : 0);
+          } finally {
+            barrier.rollback();
+          }
+        }
+      }
+    } finally {
+      jdbc.execute(
+          "DROP TRIGGER wait_for_discussion_test ON request_events; DROP FUNCTION wait_for_discussion_test()");
+    }
+  }
+
+  private ResponseEntity<JsonNode> discussionCommand(
+      String command, String id, UUID key, Client author, Client manager, Client executor) {
+    return switch (command) {
+      case "answer" ->
+          action(author, id, command, key, Map.of("expectedVersion", 3, "text", "Ответ"));
+      case "refuse" ->
+          action(manager, id, command, key, Map.of("expectedVersion", 3, "reason", "Отказ"));
+      case "reassign" -> action(manager, id, command, key, assignment(SECOND_IT_EXECUTOR, 3));
+      case "comment" ->
+          comment(executor, id, key, Map.of("text", "Комментарий", "visibility", "INTERNAL"));
+      default -> throw new IllegalArgumentException(command);
+    };
+  }
+
+  private ResponseEntity<JsonNode> comment(
+      Client actor, String id, UUID key, Map<String, Object> input) {
+    var headers = headers(actor);
+    if (key != null) headers.set("Idempotency-Key", key.toString());
+    return http.exchange(
+        REQUESTS + "/" + id + "/comments",
+        HttpMethod.POST,
+        new HttpEntity<>(input, headers),
+        JsonNode.class);
   }
 
   private String assignedIt(Client author, Client manager) {

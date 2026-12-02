@@ -96,7 +96,9 @@ class SecurityConfiguration {
                         "/api/requests/{id}/actions/answer",
                         "/api/requests/{id}/actions/submit_result",
                         "/api/requests/{id}/actions/accept",
-                        "/api/requests/{id}/actions/return")
+                        "/api/requests/{id}/actions/return",
+                        "/api/requests/{id}/actions/refuse",
+                        "/api/requests/{id}/comments")
                     .authenticated()
                     .requestMatchers(
                         HttpMethod.GET,

@@ -64,6 +64,134 @@ function button(page: Page, name: string) {
   return page.getByRole("button", { name, exact: true });
 }
 
+test("keeps discussion scoped when the service refuses during clarification", async ({
+  page,
+  request,
+}) => {
+  const id = await createRequest(request);
+  await page.goto("/requests/" + id);
+  await signIn(page, "manager.it");
+  await page
+    .getByLabel("Исполнитель", { exact: true })
+    .selectOption(firstExecutor);
+  await button(page, "Назначить исполнителя").click();
+  await page.getByLabel("Вопрос").fill("Какую среду проверить?");
+  await button(page, "Запросить уточнение").click();
+  await page.getByLabel("Видимость комментария").selectOption("INTERNAL");
+  await page
+    .getByLabel("Комментарий", { exact: true })
+    .fill("Внутренняя диагностика.");
+  await button(page, "Добавить комментарий").click();
+  const history = page.getByRole("region", { name: "История заявки" });
+  await expect(
+    history.getByText("Внутренний комментарий", { exact: true }),
+  ).toBeVisible();
+  await expect(history.getByText("Внутренняя диагностика.")).toBeVisible();
+
+  await switchTo(page, "requester");
+  await expect(history.getByText("Запрошено уточнение")).toBeVisible();
+  await expect(history.getByText("Внутренняя диагностика.")).toHaveCount(0);
+  await expect(page.getByLabel("Видимость комментария")).toHaveCount(0);
+  await page
+    .getByLabel("Комментарий", { exact: true })
+    .fill("Публичная реплика.");
+  await button(page, "Добавить комментарий").click();
+  await expect(history.getByText("Публичная реплика.")).toBeVisible();
+  await expect(button(page, "Отправить ответ")).toBeVisible();
+  await expect(button(page, "Отказать")).toHaveCount(0);
+
+  await switchTo(page, "manager.it");
+  const reason = page.getByLabel("Причина отказа", { exact: true });
+  await button(page, "Отказать").click();
+  await expect(reason).toBeFocused();
+  await expect(reason).toHaveAttribute("aria-invalid", "true");
+  await reason.fill("Поддержка среды прекращена.");
+  await button(page, "Отказать").click();
+  await expect(page.getByText("Отказано", { exact: true })).toBeVisible();
+  await expect(button(page, "Добавить комментарий")).toHaveCount(0);
+
+  await switchTo(page, "requester");
+  await expect(history.getByText("Поддержка среды прекращена.")).toBeVisible();
+  await expect(history.getByText("Внутренняя диагностика.")).toHaveCount(0);
+  await expect(button(page, "Отправить ответ")).toHaveCount(0);
+  await expect(button(page, "Добавить комментарий")).toHaveCount(0);
+
+  await switchTo(page, "org.manager");
+  await expect(history.getByText("Внутренняя диагностика.")).toBeVisible();
+  await expect(history.getByText("Публичная реплика.")).toBeVisible();
+  await expect(button(page, "Добавить комментарий")).toHaveCount(0);
+});
+
+test("recovers a committed internal comment for the original account", async ({
+  page,
+  request,
+}) => {
+  const id = await createRequest(request);
+  await page.goto("/requests/" + id);
+  await signIn(page, "manager.it");
+  const endpoint = "**/api/requests/" + id + "/comments";
+  let original:
+    | {
+        key: string | undefined;
+        body: unknown;
+        eventId: string;
+        entityId: string;
+      }
+    | undefined;
+  await page.route(endpoint, async (route) => {
+    const response = await route.fetch();
+    expect(response.status()).toBe(201);
+    original = {
+      key: route.request().headers()["idempotency-key"],
+      body: route.request().postDataJSON(),
+      ...(await response.json()),
+    };
+    await route.abort();
+  });
+  await page.getByLabel("Видимость комментария").selectOption("INTERNAL");
+  const field = page.getByLabel("Комментарий", { exact: true });
+  await field.fill("  Только для службы.  ");
+  await button(page, "Добавить комментарий").click();
+  const retry = button(page, "Повторить отправку");
+  await expect(retry).toBeEnabled();
+  await expect(field).not.toBeEditable();
+  expect(original?.body).toEqual({
+    text: "Только для службы.",
+    visibility: "INTERNAL",
+  });
+  await page.unroute(endpoint);
+  await page.reload();
+  await expect(retry).toBeEnabled();
+  await expect(field).toHaveValue("Только для службы.");
+  await switchTo(page, "requester");
+  await expect(button(page, "Добавить комментарий")).toBeVisible();
+  await expect(retry).toHaveCount(0);
+  await expect(
+    page.getByText("Только для службы.", { exact: true }),
+  ).toHaveCount(0);
+  await switchTo(page, "manager.it");
+  await expect(retry).toBeEnabled();
+  const response = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/comments") &&
+      response.request().method() === "POST",
+  );
+  await retry.click();
+  const replay = await response;
+  expect(replay.status()).toBe(200);
+  expect(replay.request().headers()["idempotency-key"]).toBe(original?.key);
+  expect(replay.request().postDataJSON()).toEqual(original?.body);
+  expect(await replay.json()).toMatchObject({
+    eventId: original?.eventId,
+    entityId: original?.entityId,
+    replayed: true,
+  });
+  await expect(retry).toHaveCount(0);
+  await expect(
+    page.getByText("Только для службы.", { exact: true }),
+  ).toHaveCount(1);
+});
+
 test("completes IT clarification, reassignment, return and explicit acceptance", async ({
   page,
   request,

@@ -43,7 +43,8 @@ final class RequestViews {
     }
   }
 
-  record Outcome(Instant at, Instant effectiveDueAt, String dueKind, boolean late) {}
+  record Outcome(
+      Instant at, Instant effectiveDueAt, String dueKind, boolean late, String refusalReason) {}
 
   record Row(
       UUID id,
@@ -97,6 +98,7 @@ final class RequestViews {
       UUID assigneeId,
       Contact assignee,
       Revision result,
+      boolean hasResults,
       Instant clarificationStartedAt,
       Instant returnedAt,
       Outcome outcome) {
@@ -177,10 +179,11 @@ final class RequestViews {
         }
       }
       for (var transition : RequestTransition.Action.values()) {
-        if (transition.from.equals(status) && transition.allows(viewer.role())) {
+        if (transition.allows(viewer.role()) && transition.allows(this)) {
           available.add(transition.code);
         }
       }
+      if (outcome == null && RequestComment.canWrite(viewer.role())) available.add("comment");
       return new Detail(
           row(viewer, asOf),
           CreateRequest.timestamp(asOf),
@@ -193,7 +196,7 @@ final class RequestViews {
           result,
           null,
           outcome == null ? null : CreateRequest.timestamp(outcome.at()),
-          null,
+          outcome == null ? null : outcome.refusalReason(),
           new Contacts(author, assignee, department),
           duration,
           List.copyOf(available));

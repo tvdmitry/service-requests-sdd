@@ -36,14 +36,15 @@ class RequestStore {
            WHERE c.request_id = r.id AND c.end_at IS NULL) AS clarification_started_at,
           (SELECT max(e.occurred_at) FROM request_events e
            WHERE r.status = 'IN_PROGRESS' AND e.request_id = r.id AND e.type = 'RETURNED') AS returned_at,
-          result.result_text, result.submitted_at
+          result.result_text, result.submitted_at,
+          EXISTS (SELECT 1 FROM result_revisions prior WHERE prior.request_id = r.id) AS has_results
       """
           + FROM_REQUESTS
           + "LEFT JOIN result_revisions result ON result.id = r.result_id ";
-  private static final String VISIBLE_EVENTS =
+  private static final String HISTORY_SCOPE =
       """
       FROM request_events e JOIN users a ON a.id = e.actor_id
-      WHERE e.request_id = :request AND e.visibility = 'PUBLIC'
+      WHERE e.request_id = :request AND (:includeInternal OR e.visibility = 'PUBLIC')
       """;
 
   private final JdbcClient jdbc;
@@ -169,23 +170,81 @@ class RequestStore {
       UUID correlationId,
       UUID clarificationId,
       UUID resultId) {
+    event(
+        actor,
+        receipt,
+        type,
+        "PUBLIC",
+        now,
+        details,
+        correlationId,
+        clarificationId,
+        resultId,
+        null);
+  }
+
+  private void event(
+      Account actor,
+      Receipt receipt,
+      String type,
+      String visibility,
+      Instant now,
+      String details,
+      UUID correlationId,
+      UUID clarificationId,
+      UUID resultId,
+      UUID commentId) {
     jdbc.sql(
             """
         INSERT INTO request_events (id, request_id, actor_id, type, visibility, occurred_at,
-            details, correlation_id, clarification_id, result_id)
-        VALUES (:id, :request, :actor, :type, 'PUBLIC', :created,
-            CAST(:details AS jsonb), :correlation, :clarification, :result)
+            details, correlation_id, clarification_id, result_id, comment_id)
+        VALUES (:id, :request, :actor, :type, :visibility, :created,
+            CAST(:details AS jsonb), :correlation, :clarification, :result, :comment)
         """)
         .param("id", receipt.eventId())
         .param("request", receipt.requestId())
         .param("actor", actor.id())
         .param("type", type)
+        .param("visibility", visibility)
         .param("created", databaseTime(now))
         .param("details", details)
         .param("correlation", correlationId)
         .param("clarification", clarificationId)
         .param("result", resultId)
+        .param("comment", commentId)
         .update();
+  }
+
+  void comment(
+      Account actor,
+      Receipt receipt,
+      RequestComment comment,
+      Instant now,
+      String details,
+      UUID correlationId) {
+    jdbc.sql(
+            """
+        INSERT INTO comments (id, request_id, author_id, comment_text, visibility, created_at)
+        VALUES (:id, :request, :author, :text, :visibility, :now)
+        """)
+        .param("id", receipt.entityId())
+        .param("request", receipt.requestId())
+        .param("author", actor.id())
+        .param("text", comment.text())
+        .param("visibility", comment.visibility())
+        .param("now", databaseTime(now))
+        .update();
+    event(
+        actor,
+        receipt,
+        "COMMENT_ADDED",
+        comment.visibility(),
+        now,
+        details,
+        correlationId,
+        null,
+        null,
+        receipt.entityId());
   }
 
   void openClarification(UUID requestId, UUID id, UUID actorId, Instant now) {
@@ -201,14 +260,15 @@ class RequestStore {
         .update();
   }
 
-  UUID answerClarification(UUID requestId, UUID actorId, Instant now) {
+  UUID closeClarification(UUID requestId, UUID answeredBy, UUID refusedBy, Instant now) {
     return jdbc.sql(
             """
-        UPDATE clarification_intervals SET answered_by = :actor, end_at = :now
+        UPDATE clarification_intervals SET answered_by = :author, refused_by = :manager, end_at = :now
         WHERE request_id = :request AND end_at IS NULL RETURNING id
         """)
         .param("request", requestId)
-        .param("actor", actorId)
+        .param("author", answeredBy)
+        .param("manager", refusedBy)
         .param("now", databaseTime(now))
         .query(UUID.class)
         .single();
@@ -249,7 +309,7 @@ class RequestStore {
             """
         UPDATE requests SET status = :status, result_id = :result, version = version + 1,
             terminal_at = :terminalAt, terminal_effective_due_at = :effectiveDueAt,
-            terminal_due_kind = :dueKind, terminal_late = :late
+            terminal_due_kind = :dueKind, terminal_late = :late, refusal_reason = :reason
         WHERE id = :id
         """)
         .param("status", status)
@@ -258,6 +318,7 @@ class RequestStore {
         .param("effectiveDueAt", outcome == null ? null : databaseTime(outcome.effectiveDueAt()))
         .param("dueKind", outcome == null ? null : outcome.dueKind())
         .param("late", outcome == null ? null : outcome.late())
+        .param("reason", outcome == null ? null : outcome.refusalReason())
         .param("id", requestId)
         .update();
   }
@@ -316,10 +377,12 @@ class RequestStore {
     return new RequestViews.Page<>(items, query.page(), query.size(), total);
   }
 
-  RequestViews.Page<RequestViews.Event> history(UUID id, RequestQuery query) {
+  RequestViews.Page<RequestViews.Event> history(Account viewer, UUID id, RequestQuery query) {
+    boolean includeInternal = RequestComment.canReadInternal(viewer.role());
     long total =
-        jdbc.sql("SELECT count(*) " + VISIBLE_EVENTS)
+        jdbc.sql("SELECT count(*) " + HISTORY_SCOPE)
             .param("request", id)
+            .param("includeInternal", includeInternal)
             .query(Long.class)
             .single();
     var items =
@@ -327,9 +390,10 @@ class RequestStore {
                 """
         SELECT e.id, e.type, e.occurred_at, a.display_name, e.details
         """
-                    + VISIBLE_EVENTS
+                    + HISTORY_SCOPE
                     + " ORDER BY e.occurred_at, e.sequence_no LIMIT :limit OFFSET :offset")
             .param("request", id)
+            .param("includeInternal", includeInternal)
             .param("limit", query.size())
             .param("offset", query.offset())
             .query(this::mapEvent)
@@ -337,18 +401,22 @@ class RequestStore {
     return new RequestViews.Page<>(items, query.page(), query.size(), total);
   }
 
-  boolean visibleEvent(Receipt receipt) {
+  boolean visibleEvent(Account viewer, Receipt receipt) {
     return jdbc.sql(
             """
         SELECT true FROM request_events WHERE request_id = :request
-        AND id = :event AND visibility = 'PUBLIC'
-        AND (CAST(:entity AS uuid) IS NULL
-            OR (type = 'CLARIFICATION_ASKED' AND clarification_id = :entity)
-            OR (type = 'RESULT_SUBMITTED' AND result_id = :entity))
+        AND id = :event AND (:includeInternal OR visibility = 'PUBLIC')
+        AND CASE type
+            WHEN 'CLARIFICATION_ASKED' THEN clarification_id = :entity
+            WHEN 'RESULT_SUBMITTED' THEN result_id = :entity
+            WHEN 'COMMENT_ADDED' THEN comment_id = :entity
+            ELSE CAST(:entity AS uuid) IS NULL
+        END
         """)
         .param("request", receipt.requestId())
         .param("event", receipt.eventId())
         .param("entity", receipt.entityId())
+        .param("includeInternal", RequestComment.canReadInternal(viewer.role()))
         .query(Boolean.class)
         .optional()
         .isPresent();
@@ -412,6 +480,7 @@ class RequestStore {
                 resultId,
                 row.getString("result_text"),
                 CreateRequest.timestamp(instant(row, "submitted_at"))),
+        row.getBoolean("has_results"),
         instant(row, "clarification_started_at"),
         instant(row, "returned_at"),
         terminalAt == null
@@ -420,7 +489,8 @@ class RequestStore {
                 terminalAt,
                 instant(row, "terminal_effective_due_at"),
                 row.getString("terminal_due_kind"),
-                row.getBoolean("terminal_late")));
+                row.getBoolean("terminal_late"),
+                row.getString("refusal_reason")));
   }
 
   private RequestViews.Event mapEvent(ResultSet row, int index) throws SQLException {
@@ -433,12 +503,17 @@ class RequestStore {
           case "RESULT_SUBMITTED" -> List.of("resultId", "revisionNumber", "text");
           case "RETURNED" -> List.of("resultId", "reason");
           case "ACCEPTED" -> List.of("resultId", "effectiveDueAt", "dueKind", "terminalLate");
-          default -> throw new IllegalStateException("Unknown public event " + type);
+          case "REFUSED" ->
+              List.of("reason", "intervalId", "effectiveDueAt", "dueKind", "terminalLate");
+          case "COMMENT_ADDED" -> List.of("commentId", "visibility", "text");
+          default -> throw new IllegalStateException("Unknown request event " + type);
         };
     var details = json.createObjectNode();
     try {
       var audit = json.readTree(row.getString("details"));
-      for (String field : fields) details.set(field, audit.get(field));
+      for (String field : fields) {
+        if (audit.has(field)) details.set(field, audit.get(field));
+      }
     } catch (JsonProcessingException failure) {
       throw new IllegalStateException("Could not decode the request event", failure);
     }

@@ -89,7 +89,9 @@ def request_snapshot(compose):
             "SELECT count(*) FILTER (WHERE i.operation = 'create') || ':' || "
             "count(*) FILTER (WHERE i.operation = 'assign') || ':' || "
             "count(*) FILTER (WHERE i.operation = 'reassign') || ':' || "
-            "count(*) FILTER (WHERE i.operation = 'accept') || ':' || md5(string_agg("
+            "count(*) FILTER (WHERE i.operation = 'accept') || ':' || "
+            "count(*) FILTER (WHERE i.operation = 'refuse') || ':' || "
+            "count(*) FILTER (WHERE i.operation = 'comment') || ':' || md5(string_agg("
             "(to_jsonb(r) || jsonb_build_object('event', to_jsonb(e), 'intent', to_jsonb(i)))::text,"
             "'|' ORDER BY r.id, e.id)) "
             "FROM service_requests.requests r "
@@ -98,21 +100,25 @@ def request_snapshot(compose):
             "SELECT md5(string_agg(to_jsonb(c)::text, '|' ORDER BY c.id)) "
             "FROM service_requests.clarification_intervals c; "
             "SELECT md5(string_agg(to_jsonb(v)::text, '|' ORDER BY v.id)) "
-            "FROM service_requests.result_revisions v",
+            "FROM service_requests.result_revisions v; "
+            "SELECT md5(string_agg(to_jsonb(c)::text, '|' ORDER BY c.id)) "
+            "FROM service_requests.comments c",
         ],
         capture=True,
     )
     lines = snapshot.splitlines()
-    if len(lines) != 3 or not all(lines):
+    if len(lines) != 4 or not all(lines):
         raise RuntimeError("The workflow did not persist request and audit records")
     counts, _, _ = lines[0].rpartition(":")
-    created, assigned, reassigned, accepted = map(int, counts.split(":"))
+    created, assigned, reassigned, accepted, refused, comments = map(int, counts.split(":"))
     if created < 2:
         raise RuntimeError("Creation and assignment flows did not persist their data")
     if assigned < 1 or reassigned < 1:
         raise RuntimeError("Assignment or reassignment did not persist its data")
     if accepted < 1:
         raise RuntimeError("Acceptance did not persist its data")
+    if refused < 1 or comments < 2:
+        raise RuntimeError("Refusal or discussion did not persist its data")
     return snapshot
 
 
@@ -157,8 +163,59 @@ def acceptance_before_restart(compose):
     return expected
 
 
+def discussion_before_restart(compose):
+    stored = run(
+        [
+            *compose, "exec", "-T", "db", "psql", "-XAt", "-v", "ON_ERROR_STOP=1",
+            "-U", "service_requests", "-d", "service_requests", "-c",
+            "SELECT r.id, r.version, f.key, f.event_id, "
+            "encode(convert_to(r.refusal_reason, 'UTF8'), 'hex'), "
+            "i.key, i.event_id, c.id, encode(convert_to(c.comment_text, 'UTF8'), 'hex') "
+            "FROM service_requests.comments c "
+            "JOIN service_requests.requests r ON r.id = c.request_id "
+            "JOIN service_requests.idempotency_records i ON i.request_id = r.id "
+            "AND i.entity_id = c.id AND i.operation = 'comment' "
+            "JOIN service_requests.idempotency_records f ON f.request_id = r.id "
+            "AND f.operation = 'refuse' AND f.actor_id = i.actor_id "
+            "JOIN service_requests.users u ON i.actor_id = u.id "
+            "WHERE r.status = 'REFUSED' AND c.visibility = 'INTERNAL' "
+            "AND u.username = 'manager.it' ORDER BY c.id LIMIT 1",
+        ],
+        capture=True,
+    )
+    fields = stored.split("|")
+    if len(fields) != 9:
+        raise RuntimeError("No demo refusal with internal discussion for the restart check")
+    return fields
+
+
 def verify_action_replay(compose, expected, username, action, field, submitted_version):
     request_id, key, event_id, target, current_version = expected
+    replay = verify_replay(
+        compose, request_id, key, event_id, current_version, username, f"actions/{action}",
+        {field: target, "expectedVersion": submitted_version},
+    )
+    return replay["request"]
+
+
+def verify_discussion_replay(compose, stored):
+    request_id, version, refusal_key, refusal_event, reason_hex, comment_key, comment_event, comment_id, text_hex = stored
+    reason = bytes.fromhex(reason_hex).decode("utf-8")
+    refused = verify_action_replay(
+        compose, (request_id, refusal_key, refusal_event, reason, version),
+        "manager.it", "refuse", "reason", int(version) - 1,
+    )
+    comment = verify_replay(
+        compose, request_id, comment_key, comment_event, version, "manager.it", "comments",
+        {"text": bytes.fromhex(text_hex).decode("utf-8"), "visibility": "INTERNAL"},
+    )
+    if refused.get("status") != "REFUSED" or refused.get("refusalReason") != reason:
+        raise RuntimeError("The refusal changed after restart")
+    if comment.get("entityId") != comment_id or comment["request"].get("status") != "REFUSED":
+        raise RuntimeError("The internal comment replay changed after restart")
+
+
+def verify_replay(compose, request_id, key, event_id, current_version, username, endpoint, payload):
     address = run([*compose, "port", "app", "8080"], capture=True)
     if not address.startswith("127.0.0.1:"):
         raise RuntimeError("The isolated app has no loopback address")
@@ -169,7 +226,7 @@ def verify_action_replay(compose, expected, username, action, field, submitted_v
         headers = {"Content-Type": "application/json", **(headers or {})}
         with browser.open(Request(f"http://{address}{path}", data, headers), timeout=10) as reply:
             if reply.status != 200:
-                raise RuntimeError(f"Unexpected HTTP status during the {action} restart check")
+                raise RuntimeError(f"Unexpected HTTP status during the {endpoint} restart check")
             return json.load(reply)
 
     try:
@@ -181,20 +238,20 @@ def verify_action_replay(compose, expected, username, action, field, submitted_v
         )
         token = api("/api/auth/csrf")["token"]
         replay = api(
-            f"/api/requests/{request_id}/actions/{action}",
-            {field: target, "expectedVersion": submitted_version},
+            f"/api/requests/{request_id}/{endpoint}",
+            payload,
             {"X-CSRF-Token": token, "Idempotency-Key": key},
         )
     except (URLError, ValueError, KeyError) as error:
-        raise RuntimeError(f"Could not replay the demo {action} after restart") from error
+        raise RuntimeError(f"Could not replay the demo {endpoint} after restart") from error
     if (
         replay.get("requestId") != request_id
         or replay.get("eventId") != event_id
         or replay.get("replayed") is not True
         or replay.get("request", {}).get("version") != int(current_version)
     ):
-        raise RuntimeError(f"{action} replay after restart returned a different effect or version")
-    return replay["request"]
+        raise RuntimeError(f"{endpoint} replay after restart returned a different effect or version")
+    return replay
 
 
 def smoke(compose):
@@ -207,6 +264,7 @@ def smoke(compose):
     requests_before = request_snapshot(compose)
     assignment = assignment_before_restart(compose)
     acceptance = acceptance_before_restart(compose)
+    discussion = discussion_before_restart(compose)
     run([*compose, "stop", "db"])
     verify_health(compose, "liveness", "200", "UP")
     verify_health(compose, "readiness", "503", "DOWN")
@@ -221,9 +279,10 @@ def smoke(compose):
     )
     if accepted.get("status") != "ACCEPTED" or (accepted.get("result") or {}).get("id") != acceptance[3]:
         raise RuntimeError("The accepted result changed after restart")
+    verify_discussion_replay(compose, discussion)
     if request_snapshot(compose) != requests_before:
         raise RuntimeError("Request, audit or idempotency records changed after restart")
-    print("Smoke passed: SPA, readiness, Flyway, durable workflow records, assignment and acceptance replay", flush=True)
+    print("Smoke passed: SPA, readiness, Flyway, durable workflow records and mutation replay", flush=True)
 
 
 def verify_health(compose, endpoint, expected_code, expected_status):

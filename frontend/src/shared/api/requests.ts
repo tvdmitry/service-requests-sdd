@@ -25,13 +25,8 @@ export type RequestInput = CommonForm & ServiceForm;
 export type ServiceCode = ServiceForm["serviceCode"];
 export type AssignmentAction = "assign" | "reassign";
 export type AssignmentInput = { assigneeId: string; expectedVersion: number };
-export type TransitionAction =
-  | "ask"
-  | "answer"
-  | "submit_result"
-  | "accept"
-  | "return";
-export type TransitionCommand =
+export type CommentVisibility = "PUBLIC" | "INTERNAL";
+export type RequestCommand =
   | {
       action: "ask" | "answer" | "submit_result";
       input: { expectedVersion: number; text: string };
@@ -40,7 +35,13 @@ export type TransitionCommand =
   | {
       action: "return";
       input: { expectedVersion: number; resultId: string; reason: string };
+    }
+  | { action: "refuse"; input: { expectedVersion: number; reason: string } }
+  | {
+      action: "comment";
+      input: { text: string; visibility: CommentVisibility };
     };
+export type RequestAction = RequestCommand["action"];
 export type RequestEvent = {
   id: string;
   at: string;
@@ -69,6 +70,24 @@ export type RequestEvent = {
         terminalLate: boolean;
       };
     }
+  | {
+      type: "REFUSED";
+      details: {
+        reason: string;
+        intervalId?: string;
+        effectiveDueAt: string;
+        dueKind: Row["dueKind"];
+        terminalLate: boolean;
+      };
+    }
+  | {
+      type: "COMMENT_ADDED";
+      details: {
+        commentId: string;
+        text: string;
+        visibility: CommentVisibility;
+      };
+    }
 );
 
 export type Row = {
@@ -80,7 +99,8 @@ export type Row = {
     | "IN_PROGRESS"
     | "WAITING_CLARIFICATION"
     | "WAITING_ACCEPTANCE"
-    | "ACCEPTED";
+    | "ACCEPTED"
+    | "REFUSED";
   responsible: string;
   createdAt: string;
   effectiveDueAt: string;
@@ -125,14 +145,14 @@ type DetailFields = {
   result: { id: string; text: string; submittedAt: string } | null;
   proposal: null;
   terminalAt: string | null;
-  refusalReason: null;
+  refusalReason: string | null;
   contacts: { author: Contact; assignee: Contact | null; service: Contact };
   durations: {
     calendarMs: number;
     clarificationMs: number;
     calendarWithoutClarificationMs: number;
   } | null;
-  availableActions: (AssignmentAction | TransitionAction)[];
+  availableActions: (AssignmentAction | RequestAction)[];
 };
 export type Detail = DetailFields &
   (Omit<Row, "service"> &
@@ -178,14 +198,15 @@ export function newIdempotencyKey() {
 
 async function postAction(
   id: string,
-  action: AssignmentAction | TransitionAction,
+  action: AssignmentAction | RequestAction,
   key: string,
-  input: AssignmentInput | TransitionCommand["input"],
+  input: AssignmentInput | RequestCommand["input"],
   accountId: string,
   signal: AbortSignal,
 ) {
+  const endpoint = action === "comment" ? "comments" : `actions/${action}`;
   const result = await postWithCsrf<Mutation>(
-    `/api/requests/${encodeURIComponent(id)}/actions/${action}`,
+    `/api/requests/${encodeURIComponent(id)}/${endpoint}`,
     input,
     {
       headers: { "Idempotency-Key": key, "X-Expected-Account": accountId },
@@ -196,7 +217,9 @@ async function postAction(
     result?.requestId !== id ||
     typeof result.eventId !== "string" ||
     !isUuid(result.eventId) ||
-    typeof result.replayed !== "boolean"
+    typeof result.replayed !== "boolean" ||
+    (action === "comment" &&
+      (typeof result.entityId !== "string" || !isUuid(result.entityId)))
   ) {
     throw new Error("Сервер вернул нечитаемый результат отправки.");
   }
@@ -221,9 +244,9 @@ export const requestsApi = {
     accountId: string,
     signal: AbortSignal,
   ) => postAction(id, action, key, input, accountId, signal),
-  transition: (
+  command: (
     id: string,
-    command: TransitionCommand,
+    command: RequestCommand,
     key: string,
     accountId: string,
     signal: AbortSignal,

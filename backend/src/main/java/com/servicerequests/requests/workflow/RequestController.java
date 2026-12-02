@@ -17,6 +17,7 @@ import java.nio.ByteBuffer;
 import java.util.UUID;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.AccessDeniedException;
@@ -91,7 +92,7 @@ class RequestController {
   }
 
   @PostMapping(
-      path = "/{id}/actions/{action:ask|answer|submit_result|accept|return}",
+      path = "/{id}/actions/{action:ask|answer|submit_result|accept|return|refuse}",
       consumes = MediaType.APPLICATION_JSON_VALUE)
   ResponseEntity<RequestViews.Mutation> transition(
       @AuthenticationPrincipal Account actor,
@@ -112,6 +113,28 @@ class RequestController {
             uuid,
             RequestTransition.parse(command, readBody(contentType, body)),
             UUID.fromString(CorrelationIdFilter.id(request))));
+  }
+
+  @PostMapping(path = "/{id}/comments", consumes = MediaType.APPLICATION_JSON_VALUE)
+  ResponseEntity<RequestViews.Mutation> comment(
+      @AuthenticationPrincipal Account actor,
+      @PathVariable String id,
+      @RequestHeader("Idempotency-Key") String key,
+      @RequestHeader(name = "X-Expected-Account", required = false) String expectedAccount,
+      @RequestHeader(HttpHeaders.CONTENT_TYPE) MediaType contentType,
+      @RequestBody byte[] body,
+      HttpServletRequest request) {
+    UUID uuid = submissionKey(actor, key, expectedAccount);
+    var result =
+        workflow.comment(
+            actor,
+            CreateRequest.parseId(id),
+            uuid,
+            RequestComment.parse(readBody(contentType, body)),
+            UUID.fromString(CorrelationIdFilter.id(request)));
+    return ResponseEntity.status(result.replayed() ? HttpStatus.OK : HttpStatus.CREATED)
+        .cacheControl(CacheControl.noStore())
+        .body(result);
   }
 
   @GetMapping

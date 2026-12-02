@@ -4,22 +4,25 @@ import {
   isUuid,
   newIdempotencyKey,
   requestsApi,
+  type CommentVisibility,
   type Detail,
-  type TransitionAction,
-  type TransitionCommand,
+  type RequestAction,
+  type RequestCommand,
 } from "../../shared/api/requests";
 import { sessionApi } from "../../shared/api/session";
 import { useRequestSession } from "./useRequestResource";
 
-type Intent = { key: string; command: TransitionCommand };
+type Intent = { key: string; command: RequestCommand };
 type ActionLabel = { button: string; field?: string };
 
-const labels: Record<TransitionAction, ActionLabel> = {
+const labels: Record<RequestAction, ActionLabel> = {
   ask: { button: "Запросить уточнение", field: "Вопрос" },
   answer: { button: "Отправить ответ", field: "Ответ на уточнение" },
   submit_result: { button: "Передать результат", field: "Текст результата" },
   accept: { button: "Принять результат" },
   return: { button: "Вернуть на доработку", field: "Причина возврата" },
+  refuse: { button: "Отказать", field: "Причина отказа" },
+  comment: { button: "Добавить комментарий", field: "Комментарий" },
 };
 
 function readIntent(storageKey: string): Intent | null {
@@ -31,8 +34,17 @@ function readIntent(storageKey: string): Intent | null {
       return null;
     const command = saved.command;
     const input = command?.input;
+    if (!input) return null;
+    if (command.action === "comment") {
+      return "text" in input &&
+        typeof input.text === "string" &&
+        "visibility" in input &&
+        (input.visibility === "PUBLIC" || input.visibility === "INTERNAL")
+        ? saved
+        : null;
+    }
     if (
-      !input ||
+      !("expectedVersion" in input) ||
       !Number.isInteger(input.expectedVersion) ||
       input.expectedVersion < 1
     )
@@ -56,6 +68,10 @@ function readIntent(storageKey: string): Intent | null {
           typeof input.reason === "string"
           ? saved
           : null;
+      case "refuse":
+        return "reason" in input && typeof input.reason === "string"
+          ? saved
+          : null;
       default:
         return null;
     }
@@ -65,16 +81,21 @@ function readIntent(storageKey: string): Intent | null {
 }
 
 function commandFor(
-  action: TransitionAction,
+  action: RequestAction,
   detail: Detail,
   text: string,
-): TransitionCommand {
+  visibility: CommentVisibility,
+): RequestCommand {
   const { version: expectedVersion, result } = detail;
   switch (action) {
     case "ask":
     case "answer":
     case "submit_result":
       return { action, input: { expectedVersion, text } };
+    case "refuse":
+      return { action, input: { expectedVersion, reason: text } };
+    case "comment":
+      return { action, input: { text, visibility } };
     case "accept":
     case "return":
       if (!result) throw new Error("Карточка не содержит текущей ревизии.");
@@ -87,7 +108,7 @@ function commandFor(
   }
 }
 
-function inputText(input: TransitionCommand["input"]) {
+function inputText(input: RequestCommand["input"]) {
   if ("text" in input) return input.text;
   return "reason" in input ? input.reason : undefined;
 }
@@ -102,6 +123,8 @@ export function TransitionForms({
   onRefresh: (message?: string) => void;
 }) {
   const { account, onSessionEnded } = useRequestSession();
+  const canWriteInternal =
+    account.role === "EXECUTOR" || account.role === "SERVICE_MANAGER";
   const storageKey = `request-transition:${account.id}:${id}`;
   const [intent, setIntent] = useState(() => {
     try {
@@ -113,12 +136,13 @@ export function TransitionForms({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const [fieldError, setFieldError] = useState<{
-    action: TransitionAction;
+    action: RequestAction;
     message: string;
   }>();
-  const [drafts, setDrafts] = useState<
-    Partial<Record<TransitionAction, string>>
-  >({});
+  const [drafts, setDrafts] = useState<Partial<Record<RequestAction, string>>>(
+    {},
+  );
+  const [visibility, setVisibility] = useState<CommentVisibility>("PUBLIC");
   const submission = useRef<AbortController | null>(null);
 
   useEffect(() => () => submission.current?.abort(), []);
@@ -135,18 +159,21 @@ export function TransitionForms({
 
   async function submit(
     event: FormEvent<HTMLFormElement>,
-    action: TransitionAction,
+    action: RequestAction,
   ) {
     event.preventDefault();
     if (submission.current || !detail) return;
     const input = event.currentTarget.querySelector("textarea");
     setError("");
     setFieldError(undefined);
-    const text = drafts[action] ?? "";
+    const text = (drafts[action] ?? "").replace(
+      /^\p{White_Space}+|\p{White_Space}+$/gu,
+      "",
+    );
     let attempt = intent;
     if (!attempt) {
-      if (labels[action].field && !text.trim()) {
-        setFieldError({ action, message: "Введите текст." });
+      if (labels[action].field && (!text || Array.from(text).length > 2000)) {
+        setFieldError({ action, message: "Введите от 1 до 2000 символов." });
         input?.focus();
         return;
       }
@@ -158,7 +185,12 @@ export function TransitionForms({
         }
         attempt = {
           key: newIdempotencyKey(),
-          command: commandFor(action, detail, text),
+          command: commandFor(
+            action,
+            detail,
+            text,
+            canWriteInternal ? visibility : "PUBLIC",
+          ),
         };
         localStorage.setItem(storageKey, JSON.stringify(attempt));
         setIntent(attempt);
@@ -177,7 +209,7 @@ export function TransitionForms({
     submission.current = controller;
     setSubmitting(true);
     try {
-      await requestsApi.transition(
+      await requestsApi.command(
         id,
         attempt.command,
         attempt.key,
@@ -186,11 +218,22 @@ export function TransitionForms({
       );
       if (controller.signal.aborted) return;
       clearIntent(attempt.key);
-      setDrafts({});
+      setDrafts((previous) => ({ ...previous, [action]: "" }));
+      if (action === "comment") setVisibility("PUBLIC");
       onRefresh();
     } catch (failure) {
       if (controller.signal.aborted) return;
       if (failure instanceof ApiError) {
+        function restoreDraft() {
+          if (!attempt) return;
+          const { command } = attempt;
+          setDrafts((previous) => ({
+            ...previous,
+            [action]: inputText(command.input) ?? text,
+          }));
+          if (command.action === "comment")
+            setVisibility(command.input.visibility);
+        }
         if (failure.status === 401) {
           onSessionEnded();
           return;
@@ -215,10 +258,7 @@ export function TransitionForms({
           ) {
             onSessionEnded();
           } else {
-            setDrafts({
-              ...drafts,
-              [action]: inputText(attempt.command.input) ?? text,
-            });
+            restoreDraft();
             clearIntent(attempt.key);
             onRefresh(failure.message);
           }
@@ -226,10 +266,7 @@ export function TransitionForms({
         }
         if (failure.status === 409 || failure.status === 404) {
           if (failure.status === 409) {
-            setDrafts({
-              ...drafts,
-              [action]: inputText(attempt.command.input) ?? text,
-            });
+            restoreDraft();
           } else {
             setDrafts({});
           }
@@ -243,13 +280,11 @@ export function TransitionForms({
         }
         if (failure.status === 400 || failure.status === 422) {
           clearIntent(attempt.key);
-          const field = action === "return" ? "reason" : "text";
+          const field =
+            action === "return" || action === "refuse" ? "reason" : "text";
           const message = failure.fieldErrors[field];
           if (message) {
-            setDrafts({
-              ...drafts,
-              [action]: inputText(attempt.command.input) ?? text,
-            });
+            restoreDraft();
             setFieldError({ action, message });
             requestAnimationFrame(() => input?.focus());
           } else setError(failure.message);
@@ -273,9 +308,14 @@ export function TransitionForms({
 
   if (!detail) return null;
   const available = detail.availableActions.filter(
-    (action): action is TransitionAction =>
+    (action): action is RequestAction =>
       action !== "assign" && action !== "reassign",
   );
+  const savedVisibility =
+    intent?.command.action === "comment"
+      ? intent.command.input.visibility
+      : undefined;
+  if (savedVisibility === "INTERNAL" && !canWriteInternal) return null;
   const actions = intent ? [intent.command.action] : available;
   if (actions.length === 0) return null;
   const savedText = intent ? inputText(intent.command.input) : undefined;
@@ -322,6 +362,26 @@ export function TransitionForms({
                     {fieldMessage}
                   </span>
                 )}
+              </div>
+            )}
+            {action === "comment" && canWriteInternal && (
+              <div className="request-field">
+                <label htmlFor="comment-visibility">
+                  Видимость комментария
+                </label>
+                <select
+                  id="comment-visibility"
+                  disabled={Boolean(intent)}
+                  value={savedVisibility ?? visibility}
+                  onChange={(event) =>
+                    setVisibility(
+                      event.target.value === "INTERNAL" ? "INTERNAL" : "PUBLIC",
+                    )
+                  }
+                >
+                  <option value="PUBLIC">Публичный</option>
+                  <option value="INTERNAL">Внутренний</option>
+                </select>
               </div>
             )}
             <button type="submit" disabled={submitting}>

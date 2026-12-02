@@ -1,5 +1,9 @@
 package com.servicerequests.requests.workflow;
 
+import static com.servicerequests.auth.access.Account.Role.EXECUTOR;
+import static com.servicerequests.auth.access.Account.Role.REQUESTER;
+import static com.servicerequests.auth.access.Account.Role.SERVICE_MANAGER;
+
 import com.fasterxml.jackson.databind.JsonNode;
 import com.servicerequests.auth.access.Account.Role;
 import com.servicerequests.web.ApiProblem;
@@ -34,60 +38,67 @@ record RequestTransition(int expectedVersion, UUID resultId, String message) {
 
   enum Action {
     ASK(
-        "IN_PROGRESS",
+        Set.of("IN_PROGRESS"),
         "WAITING_CLARIFICATION",
         "CLARIFICATION_ASKED",
-        false,
+        Set.of(EXECUTOR, SERVICE_MANAGER),
         "text",
         Set.of("expectedVersion", "text")),
     ANSWER(
-        "WAITING_CLARIFICATION",
+        Set.of("WAITING_CLARIFICATION"),
         "IN_PROGRESS",
         "CLARIFICATION_ANSWERED",
-        true,
+        Set.of(REQUESTER),
         "text",
         Set.of("expectedVersion", "text")),
     SUBMIT_RESULT(
-        "IN_PROGRESS",
+        Set.of("IN_PROGRESS"),
         "WAITING_ACCEPTANCE",
         "RESULT_SUBMITTED",
-        false,
+        Set.of(EXECUTOR, SERVICE_MANAGER),
         "text",
         Set.of("expectedVersion", "text")),
     ACCEPT(
-        "WAITING_ACCEPTANCE",
+        Set.of("WAITING_ACCEPTANCE"),
         "ACCEPTED",
         "ACCEPTED",
-        true,
+        Set.of(REQUESTER),
         null,
         Set.of("expectedVersion", "resultId")),
     RETURN(
-        "WAITING_ACCEPTANCE",
+        Set.of("WAITING_ACCEPTANCE"),
         "IN_PROGRESS",
         "RETURNED",
-        true,
+        Set.of(REQUESTER),
         "reason",
-        Set.of("expectedVersion", "resultId", "reason"));
+        Set.of("expectedVersion", "resultId", "reason")),
+    REFUSE(
+        Set.of("NEW", "IN_PROGRESS", "WAITING_CLARIFICATION"),
+        "REFUSED",
+        "REFUSED",
+        Set.of(SERVICE_MANAGER),
+        "reason",
+        Set.of("expectedVersion", "reason"));
 
     final String code = name().toLowerCase(Locale.ROOT);
-    final String from;
+    final Set<String> fromStatuses;
     final String to;
     final String eventType;
-    final boolean authorAction;
+    final Set<Role> roles;
     final String messageField;
     final Set<String> fields;
 
     Action(
-        String from,
+        Set<String> fromStatuses,
         String to,
         String eventType,
-        boolean authorAction,
+        Set<Role> roles,
         String messageField,
         Set<String> fields) {
-      this.from = from;
+      this.fromStatuses = fromStatuses;
       this.to = to;
       this.eventType = eventType;
-      this.authorAction = authorAction;
+      this.roles = roles;
       this.messageField = messageField;
       this.fields = fields;
     }
@@ -97,9 +108,11 @@ record RequestTransition(int expectedVersion, UUID resultId, String message) {
     }
 
     boolean allows(Role role) {
-      return authorAction
-          ? role == Role.REQUESTER
-          : role == Role.EXECUTOR || role == Role.SERVICE_MANAGER;
+      return roles.contains(role);
+    }
+
+    boolean allows(RequestViews.Snapshot request) {
+      return fromStatuses.contains(request.status()) && (this != REFUSE || !request.hasResults());
     }
   }
 }
