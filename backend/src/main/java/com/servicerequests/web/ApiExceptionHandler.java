@@ -68,6 +68,12 @@ class ApiExceptionHandler extends ResponseEntityExceptionHandler {
     return super.handleExceptionInternal(exception, error, headers, status, request);
   }
 
+  @ExceptionHandler(ApiProblem.class)
+  ResponseEntity<ApiError> problem(ApiProblem problem, HttpServletRequest request) {
+    return ResponseEntity.status(problem.status())
+        .body(problem.body(CorrelationIdFilter.id(request)));
+  }
+
   @ExceptionHandler(Exception.class)
   ResponseEntity<ApiError> unexpected(Exception exception, HttpServletRequest request)
       throws Exception {

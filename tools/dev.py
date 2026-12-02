@@ -78,6 +78,28 @@ def baseline_installed_at(compose):
     return installed_at
 
 
+def request_snapshot(compose):
+    # Compare persisted demo request, audit and idempotency records without displaying their data.
+    snapshot = run(
+        [
+            *compose, "exec", "-T", "db", "psql", "-XAt", "-v", "ON_ERROR_STOP=1",
+            "-U", "service_requests", "-d", "service_requests", "-c",
+            "SELECT count(*) || ':' || md5(string_agg("
+            "(to_jsonb(r) || jsonb_build_object('event', to_jsonb(e), 'intent', to_jsonb(i)))::text,"
+            "'|' ORDER BY r.id, e.id)) "
+            "FROM service_requests.requests r "
+            "JOIN service_requests.request_events e ON e.request_id = r.id "
+            "JOIN service_requests.idempotency_records i ON i.request_id = r.id AND i.event_id = e.id "
+            "WHERE i.operation = 'create'",
+        ],
+        capture=True,
+    )
+    count, _, digest = snapshot.partition(":")
+    if not digest or int(count) < 2:
+        raise RuntimeError("The two request creation flows did not persist their data")
+    return snapshot
+
+
 def smoke(compose):
     start(compose, build=True)
     installed_at = baseline_installed_at(compose)
@@ -85,6 +107,7 @@ def smoke(compose):
     database_id = run(identify_database, capture=True)
     seed(compose)
     service(compose, "e2e")
+    requests_before = request_snapshot(compose)
     run([*compose, "stop", "db"])
     verify_health(compose, "liveness", "200", "UP")
     verify_health(compose, "readiness", "503", "DOWN")
@@ -93,7 +116,9 @@ def smoke(compose):
         raise RuntimeError("The PostgreSQL container was not recreated")
     if baseline_installed_at(compose) != installed_at:
         raise RuntimeError("Flyway history changed after recreating the containers")
-    print("Smoke passed: SPA, readiness, Flyway and durable PostgreSQL volume", flush=True)
+    if request_snapshot(compose) != requests_before:
+        raise RuntimeError("Request, audit or idempotency records changed after restart")
+    print("Smoke passed: SPA, readiness, Flyway and durable request records", flush=True)
 
 
 def verify_health(compose, endpoint, expected_code, expected_status):

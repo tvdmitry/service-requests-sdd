@@ -45,6 +45,8 @@ class SecurityConfiguration {
   private static final String[] PUBLIC_READS = {
     "/",
     "/index.html",
+    "/requests",
+    "/requests/{page}",
     "/assets/**",
     "/actuator/health/liveness",
     "/actuator/health/readiness",
@@ -84,6 +86,14 @@ class SecurityConfiguration {
                     .hasRole(Account.Role.REQUESTER.name())
                     .requestMatchers(HttpMethod.GET, "/api/catalog/assignees")
                     .hasRole(Account.Role.SERVICE_MANAGER.name())
+                    .requestMatchers(HttpMethod.POST, "/api/requests")
+                    .hasRole(Account.Role.REQUESTER.name())
+                    .requestMatchers(
+                        HttpMethod.GET,
+                        "/api/requests",
+                        "/api/requests/{id}",
+                        "/api/requests/{id}/history")
+                    .authenticated()
                     .anyRequest()
                     .denyAll())
         .addFilterAfter(new CurrentAccountFilter(accounts, json), SecurityContextHolderFilter.class)

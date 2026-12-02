@@ -1,0 +1,231 @@
+import { useCallback, useState } from "react";
+import { Link, useParams } from "react-router";
+import { errorMessage } from "../../shared/api/http";
+import {
+  isUuid,
+  requestsApi,
+  type Detail,
+  type Row,
+} from "../../shared/api/requests";
+import { roleNames, type Role } from "../../shared/api/session";
+import { issueTypes } from "./requestForm";
+import { useRequestResource, useRequestSession } from "./useRequestResource";
+
+const dateFormat = new Intl.DateTimeFormat("ru-RU", {
+  dateStyle: "medium",
+  timeStyle: "short",
+});
+const statuses = { NEW: "Новая" };
+const actions = { ASSIGN: "Назначить исполнителя" };
+const reasons = { UNASSIGNED: "Без назначения" };
+const dueKinds = { REQUESTED: "Запрошенный срок" };
+
+export function requestListTitle(role: Role) {
+  if (role === "REQUESTER") return "Мои заявки";
+  return role === "SERVICE_MANAGER" ? "Очередь службы" : "Заявки";
+}
+
+function date(utc: string) {
+  return <time dateTime={utc}>{dateFormat.format(new Date(utc))}</time>;
+}
+
+export function RequestListPage() {
+  const { account } = useRequestSession();
+  const [page, setPage] = useState(0);
+  const load = useCallback(
+    (signal: AbortSignal) => requestsApi.list(page, signal),
+    [page],
+  );
+  const { result, reload } = useRequestResource(load);
+
+  return (
+    <section className="request-page">
+      <h2>{requestListTitle(account.role)}</h2>
+      {!result ? (
+        <p>Загружаем заявки…</p>
+      ) : "error" in result ? (
+        <p role="alert">{errorMessage(result.error)}</p>
+      ) : (
+        <>
+          {result.data.items.length === 0 && (
+            <p>На этой странице нет заявок.</p>
+          )}
+          {result.data.items.length > 0 && (
+            <ul className="request-list">
+              {result.data.items.map((row) => (
+                <li key={row.id}>
+                  <Link to={`/requests/${row.id}`}>{row.service.name}</Link>
+                  <span>
+                    {row.project.name} · {date(row.createdAt)}
+                  </span>
+                  <span>Ответственный: {row.responsible}</span>
+                  <span>
+                    {statuses[row.status]} · {dueKinds[row.dueKind]}{" "}
+                    {date(row.effectiveDueAt)}
+                  </span>
+                  <span>
+                    {reasons[row.blockedReason]} ·{" "}
+                    {actions[row.nextAction.code]}
+                  </span>
+                  <RequestAttention row={row} />
+                </li>
+              ))}
+            </ul>
+          )}
+          {(page > 0 || result.data.total > result.data.size) && (
+            <nav className="request-nav" aria-label="Страницы заявок">
+              <button
+                type="button"
+                disabled={page === 0}
+                onClick={() => setPage(page - 1)}
+              >
+                Назад
+              </button>
+              <span>Страница {page + 1}</span>
+              <button
+                type="button"
+                disabled={(page + 1) * result.data.size >= result.data.total}
+                onClick={() => setPage(page + 1)}
+              >
+                Далее
+              </button>
+            </nav>
+          )}
+        </>
+      )}
+      <button type="button" disabled={!result} onClick={reload}>
+        Обновить список
+      </button>
+    </section>
+  );
+}
+
+export function RequestDetailPage() {
+  const { id } = useParams();
+  if (!id || !isUuid(id)) return <p role="alert">Заявка не найдена.</p>;
+  return <Card id={id} />;
+}
+
+function Card({ id }: { id: string }) {
+  const load = useCallback(
+    (signal: AbortSignal) => requestsApi.detail(id, signal),
+    [id],
+  );
+  const { result, reload } = useRequestResource(load);
+  return (
+    <section className="request-page">
+      <h2>Карточка заявки</h2>
+      {!result ? (
+        <p>Загружаем карточку…</p>
+      ) : "error" in result ? (
+        <p role="alert">{errorMessage(result.error)}</p>
+      ) : (
+        <RequestDetails detail={result.data} />
+      )}
+      <button type="button" disabled={!result} onClick={reload}>
+        Обновить карточку
+      </button>
+    </section>
+  );
+}
+
+function RequestAttention({ row }: { row: Row }) {
+  const labels = { ASSIGN: "Требует назначения", OPEN_LATE: "Просрочена" };
+  return (
+    row.attention.length > 0 && (
+      <ul className="request-attention" aria-label="Сигналы внимания">
+        {row.attention.map((item) => (
+          <li key={item.code}>{labels[item.code]}</li>
+        ))}
+      </ul>
+    )
+  );
+}
+
+function RequestDetails({ detail }: { detail: Detail }) {
+  const { details } = detail;
+  return (
+    <>
+      <dl className="request-facts">
+        <dt>Проект</dt>
+        <dd>{detail.project.name}</dd>
+        <dt>Услуга</dt>
+        <dd>{detail.service.name}</dd>
+        <dt>Состояние</dt>
+        <dd>{statuses[detail.status]}</dd>
+        <dt>Ответственный</dt>
+        <dd>{detail.responsible}</dd>
+        <dt>Причина ожидания</dt>
+        <dd>{reasons[detail.blockedReason]}</dd>
+        <dt>Следующий шаг</dt>
+        <dd>
+          <span>{actions[detail.nextAction.code]}</span>
+          <br />
+          {roleNames[detail.nextAction.role]}
+        </dd>
+        <dt>Создана</dt>
+        <dd>{date(detail.createdAt)}</dd>
+        <dt>{dueKinds[detail.dueKind]}</dt>
+        <dd>{date(detail.effectiveDueAt)}</dd>
+        <dt>Данные на</dt>
+        <dd>{date(detail.asOf)}</dd>
+      </dl>
+      <RequestAttention row={detail} />
+      <h3>Описание</h3>
+      <p className="request-description">{detail.description}</p>
+      <h3>Реквизиты услуги</h3>
+      <dl className="request-facts">
+        {"issueType" in details ? (
+          <>
+            <dt>Тип проблемы</dt>
+            <dd>{issueTypes[details.issueType]}</dd>
+            <dt>Место или система</dt>
+            <dd>{details.locationOrSystem}</dd>
+            <dt>Влияние</dt>
+            <dd>{details.impact}</dd>
+          </>
+        ) : (
+          <>
+            <dt>Откуда</dt>
+            <dd>{details.pickup}</dd>
+            <dt>Куда</dt>
+            <dd>{details.destination}</dd>
+            <dt>Время поездки</dt>
+            <dd>{date(details.tripAt)}</dd>
+            <dt>Пассажиры</dt>
+            <dd>{details.passengerCount}</dd>
+          </>
+        )}
+      </dl>
+      <h3>Контакты</h3>
+      <dl className="request-facts">
+        <dt>Заявитель</dt>
+        <dd>
+          {detail.contacts.author.displayName} · {detail.contacts.author.email}
+        </dd>
+        <dt>Служба</dt>
+        <dd>
+          {detail.contacts.service.displayName} ·{" "}
+          {detail.contacts.service.email}
+        </dd>
+      </dl>
+      {detail.durations && (
+        <>
+          <h3>Длительность</h3>
+          <dl className="request-facts">
+            <dt>Календарная длительность</dt>
+            <dd>{duration(detail.durations.calendarMs)}</dd>
+            <dt>Ожидание уточнения</dt>
+            <dd>{duration(detail.durations.clarificationMs)}</dd>
+            <dt>Календарная длительность без ожидания уточнения</dt>
+            <dd>{duration(detail.durations.calendarWithoutClarificationMs)}</dd>
+          </dl>
+        </>
+      )}
+    </>
+  );
+}
+
+function duration(ms: number) {
+  return `${Math.floor(ms / 3_600_000)} ч ${Math.floor(ms / 60_000) % 60} мин`;
+}
