@@ -120,7 +120,7 @@ record CreateRequest(
   record TransportDetails(String pickup, String destination, String tripAt, int passengerCount)
       implements Details {}
 
-  private record Fields(JsonNode input, String prefix, Map<String, String> errors) {
+  record Fields(JsonNode input, String prefix, Map<String, String> errors) {
     void closed(Set<String> allowed) {
       input
           .fieldNames()
@@ -134,6 +134,23 @@ record CreateRequest(
 
     void error(String field, String message) {
       errors.put(prefix + field, message);
+    }
+
+    UUID id(String field, String missing) {
+      String value = input.path(field).textValue();
+      if (value == null || value.isEmpty()) {
+        error(field, missing);
+        return null;
+      }
+      return parseId(value);
+    }
+
+    int version() {
+      var value = input.path("expectedVersion");
+      if (!value.isIntegralNumber() || !value.canConvertToInt() || value.intValue() < 1) {
+        error("expectedVersion", "Укажите положительную целую версию.");
+      }
+      return value.intValue();
     }
 
     String text(String field, int limit) {

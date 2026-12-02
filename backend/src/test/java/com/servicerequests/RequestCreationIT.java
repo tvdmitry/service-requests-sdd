@@ -10,7 +10,9 @@ import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -19,7 +21,9 @@ import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import javax.sql.DataSource;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -56,6 +60,8 @@ class RequestCreationIT {
   private static final String IT_EXECUTOR = "00000000-0000-4000-8000-000000000003";
   private static final String TRANSPORT_EXECUTOR = "00000000-0000-4000-8000-000000000004";
   private static final String SECOND_IT_EXECUTOR = "00000000-0000-4000-8000-000000000008";
+  private static final AtomicReference<Instant> BUSINESS_TIME =
+      new AtomicReference<>(Instant.parse(NOW));
 
   @Container
   private static final PostgreSQLContainer<?> DATABASE =
@@ -75,8 +81,28 @@ class RequestCreationIT {
     @Bean
     @Primary
     Clock fixedRequestTime() {
-      return Clock.fixed(Instant.parse(NOW), ZoneOffset.UTC);
+      return new Clock() {
+        @Override
+        public ZoneId getZone() {
+          return ZoneOffset.UTC;
+        }
+
+        @Override
+        public Clock withZone(ZoneId zone) {
+          return Clock.fixed(instant(), zone);
+        }
+
+        @Override
+        public Instant instant() {
+          return BUSINESS_TIME.get();
+        }
+      };
     }
+  }
+
+  @AfterEach
+  void resetBusinessTime() {
+    BUSINESS_TIME.set(Instant.parse(NOW));
   }
 
   @Autowired private TestRestTemplate http;
@@ -528,7 +554,9 @@ class RequestCreationIT {
     assertThat(body(assigned).at("/request/attention").isEmpty()).isTrue();
     assertThat(body(assigned).at("/request/availableActions/0").asText()).isEqualTo("reassign");
     assertThat(body(assigned).at("/entityId").isNull()).isTrue();
-    assertThat(body(get(path, originalExecutor)).path("availableActions").isEmpty()).isTrue();
+    assertThat(body(get(path, originalExecutor)).path("availableActions"))
+        .extracting(JsonNode::asText)
+        .containsExactly("ask", "submit_result");
     assertThat(ids(get(REQUESTS + "?status=IN_PROGRESS&size=100", originalExecutor))).contains(id);
     assertError(
         action(
@@ -769,6 +797,529 @@ class RequestCreationIT {
     }
     assertThat(action(manager, id, "assign", key, assignment(IT_EXECUTOR, 1)).getStatusCode())
         .isEqualTo(HttpStatus.OK);
+  }
+
+  @Test
+  void t05ClarificationMeasuresTwoIntervalsAndKeepsTheDeadlineDuringReassignment() {
+    var author = signIn("requester");
+    var manager = signIn("manager.it");
+    var executor = signIn("executor.it");
+    var successor = signIn("executor.it.second");
+    String id = assignedIt(author, manager);
+    String path = REQUESTS + "/" + id;
+    advance(1, ChronoUnit.HOURS);
+    var asked = transition(executor, id, "ask", Map.of("expectedVersion", 2, "text", "Площадка?"));
+    assertThat(asked.at("/request/status").asText()).isEqualTo("WAITING_CLARIFICATION");
+    assertThat(asked.at("/request/blockedReason").asText()).isEqualTo("CLARIFICATION_REQUIRED");
+    assertError(
+        action(
+            executor,
+            id,
+            "submit_result",
+            UUID.randomUUID(),
+            Map.of("expectedVersion", 3, "text", "Решение")),
+        HttpStatus.CONFLICT,
+        "NOT_ALLOWED_STATE");
+    assertError(
+        action(
+            manager,
+            id,
+            "answer",
+            UUID.randomUUID(),
+            Map.of("expectedVersion", 3, "text", "Ответ")),
+        HttpStatus.FORBIDDEN,
+        "FORBIDDEN");
+    advance(1, ChronoUnit.HOURS);
+    transition(author, id, "answer", Map.of("expectedVersion", 3, "text", "Стенд"));
+    var key = UUID.randomUUID();
+    advance(2, ChronoUnit.HOURS);
+    var second =
+        action(manager, id, "ask", key, Map.of("expectedVersion", 4, "text", "  Какой вход?  "));
+    assertThat(second.getStatusCode()).isEqualTo(HttpStatus.OK);
+    var replay =
+        action(manager, id, "ask", key, Map.of("text", "Какой вход?", "expectedVersion", 4));
+    assertThat(replay.getStatusCode()).isEqualTo(HttpStatus.OK);
+    for (String field : List.of("eventId", "entityId")) {
+      assertThat(body(replay).path(field)).isEqualTo(body(second).path(field));
+      assertThat(body(second).path(field).isTextual()).isTrue();
+    }
+    assertThat(body(replay).path("replayed").asBoolean()).isTrue();
+    var transfer = transition(manager, id, "reassign", assignment(SECOND_IT_EXECUTOR, 5));
+    assertThat(transfer.at("/request/status").asText()).isEqualTo("WAITING_CLARIFICATION");
+    assertError(get(path + "/history", executor), HttpStatus.NOT_FOUND, "NOT_FOUND");
+    advance(1, ChronoUnit.HOURS);
+    var waiting = body(get(path, successor));
+    assertThat(waiting.at("/durations/calendarMs").asLong()).isEqualTo(18_000_000);
+    assertThat(waiting.at("/durations/clarificationMs").asLong()).isEqualTo(7_200_000);
+    assertThat(waiting.at("/durations/calendarWithoutClarificationMs").asLong())
+        .isEqualTo(10_800_000);
+    assertThat(waiting.path("openLate").asBoolean()).isTrue();
+    assertThat(waiting.path("effectiveDueAt").asText()).isEqualTo("2026-12-02T15:00:00.000Z");
+    var answered =
+        transition(author, id, "answer", Map.of("expectedVersion", 6, "text", "Тестовый"));
+    assertThat(answered.path("entityId").isNull()).isTrue();
+    assertError(
+        action(
+            author, id, "answer", UUID.randomUUID(), Map.of("expectedVersion", 7, "text", "Ещё")),
+        HttpStatus.CONFLICT,
+        "NOT_ALLOWED_STATE");
+    assertThat(body(get(path + "/history", successor)).at("/items/6/details/intervalId"))
+        .isEqualTo(body(second).path("entityId"));
+  }
+
+  @Test
+  void t05ReassignmentPreservesAcceptanceClockAndReturnRequiresTheCurrentRevision() {
+    var author = signIn("requester");
+    var manager = signIn("manager.it");
+    var executor = signIn("executor.it");
+    var successor = signIn("executor.it.second");
+    var director = signIn("org.manager");
+    String id = assignedIt(author, manager);
+    String path = REQUESTS + "/" + id;
+    var key = UUID.randomUUID();
+    var input = Map.<String, Object>of("expectedVersion", 2, "text", "Доступ восстановлен");
+    var sent = action(executor, id, "submit_result", key, input);
+    assertThat(sent.getStatusCode()).isEqualTo(HttpStatus.OK);
+    var revision = body(sent).at("/request/result");
+    String resultId = revision.path("id").asText();
+    assertThat(body(sent).path("entityId").asText()).isEqualTo(resultId);
+    for (int seconds : List.of(-1, 0, 1)) {
+      BUSINESS_TIME.set(Instant.parse(NOW).plus(24, ChronoUnit.HOURS).plusSeconds(seconds));
+      var waiting = body(get(path, director));
+      assertThat(waiting.path("acceptanceOver24h").asBoolean()).isEqualTo(seconds >= 0);
+      assertThat(waiting.path("status").asText()).isEqualTo("WAITING_ACCEPTANCE");
+      assertThat(waiting.path("openLate").asBoolean()).isTrue();
+      assertThat(waiting.path("availableActions").isEmpty()).isTrue();
+      assertThat(waiting.path("result")).isEqualTo(revision);
+      assertThat(body(get(path + "/history", author)).path("total").asInt())
+          .isEqualTo(seconds == -1 ? 3 : 4);
+      if (seconds != 0) {
+        var target = seconds == -1 ? SECOND_IT_EXECUTOR : IT_EXECUTOR;
+        var transfer =
+            transition(manager, id, "reassign", assignment(target, seconds == -1 ? 3 : 4));
+        assertThat(transfer.at("/request/result")).isEqualTo(revision);
+        assertThat(transfer.at("/request/acceptanceOver24h"))
+            .isEqualTo(waiting.path("acceptanceOver24h"));
+        assertThat(transfer.at("/request/effectiveDueAt"))
+            .isEqualTo(waiting.path("effectiveDueAt"));
+        var former = seconds == -1 ? executor : successor;
+        assertError(get(path, former), HttpStatus.NOT_FOUND, "NOT_FOUND");
+        if (seconds == -1) {
+          assertError(
+              action(executor, id, "submit_result", key, input), HttpStatus.NOT_FOUND, "NOT_FOUND");
+        }
+      }
+    }
+    var resolution = Map.<String, Object>of("expectedVersion", 5, "resultId", resultId);
+    for (Client forbidden : List.of(executor, manager, director)) {
+      assertError(
+          action(forbidden, id, "accept", UUID.randomUUID(), resolution),
+          HttpStatus.FORBIDDEN,
+          "FORBIDDEN");
+    }
+    for (Client hidden :
+        List.of(successor, signIn("requester.other"), signIn("manager.transport"))) {
+      assertError(
+          action(hidden, id, "accept", UUID.randomUUID(), resolution),
+          HttpStatus.NOT_FOUND,
+          "NOT_FOUND");
+    }
+    assertFieldError(
+        action(
+            author,
+            id,
+            "return",
+            UUID.randomUUID(),
+            Map.of("expectedVersion", 5, "resultId", resultId, "reason", "  ")),
+        "reason");
+    var returned =
+        transition(
+            author,
+            id,
+            "return",
+            Map.of("expectedVersion", 5, "resultId", resultId, "reason", "Нужна инструкция"));
+    assertThat(returned.at("/request/result").isNull()).isTrue();
+    assertThat(returned.at("/request/nextAction/code").asText()).isEqualTo("REWORK_RESULT");
+    assertThat(returned.at("/request/acceptanceOver24h").asBoolean()).isFalse();
+    transition(manager, id, "ask", Map.of("expectedVersion", 6, "text", "Какая система?"));
+    var answered = transition(author, id, "answer", Map.of("expectedVersion", 7, "text", "Стенд"));
+    assertThat(answered.at("/request/nextAction/code").asText()).isEqualTo("REWORK_RESULT");
+    var next =
+        transition(
+            manager,
+            id,
+            "submit_result",
+            Map.of("expectedVersion", 8, "text", "Инструкция для стенда"));
+    String nextId = next.at("/request/result/id").asText();
+    assertThat(nextId).isNotEqualTo(resultId);
+    assertThat(next.at("/request/acceptanceOver24h").asBoolean()).isFalse();
+    assertError(
+        action(
+            author,
+            id,
+            "accept",
+            UUID.randomUUID(),
+            Map.of("expectedVersion", 9, "resultId", resultId)),
+        HttpStatus.CONFLICT,
+        "STALE_TARGET");
+    advance(24, ChronoUnit.HOURS);
+    assertThat(body(get(path, executor)).at("/attention/0/code").asText())
+        .isEqualTo("ACCEPTANCE_OVER_24H");
+    var accepted =
+        transition(author, id, "accept", Map.of("expectedVersion", 9, "resultId", nextId));
+    assertThat(accepted.at("/request/status").asText()).isEqualTo("ACCEPTED");
+    assertThat(accepted.at("/request/result/id").asText()).isEqualTo(nextId);
+    assertThat(accepted.at("/request/terminalLate").asBoolean()).isTrue();
+    assertThat(accepted.at("/request/openLate").asBoolean()).isFalse();
+    assertThat(accepted.at("/request/attention").isEmpty()).isTrue();
+    assertThat(accepted.at("/request/nextAction").isNull()).isTrue();
+    assertError(
+        action(
+            author,
+            id,
+            "return",
+            UUID.randomUUID(),
+            Map.of("expectedVersion", 10, "resultId", nextId, "reason", "Поздно")),
+        HttpStatus.CONFLICT,
+        "NOT_ALLOWED_STATE");
+    assertError(
+        action(manager, id, "reassign", UUID.randomUUID(), assignment(SECOND_IT_EXECUTOR, 10)),
+        HttpStatus.CONFLICT,
+        "NOT_ALLOWED_STATE");
+    var history = body(get(path + "/history", director));
+    assertThat(history.at("/items/2/details/revisionNumber").asInt()).isEqualTo(1);
+    assertThat(history.at("/items/5/details/reason").asText()).isEqualTo("Нужна инструкция");
+    assertThat(history.at("/items/8/details/revisionNumber").asInt()).isEqualTo(2);
+    assertThat(history.at("/items/9/details/terminalLate").asBoolean()).isTrue();
+  }
+
+  @Test
+  void t05AcceptAndReturnSerializeInBothOrdersAndAcceptanceAtDeadlineIsOnTime() throws Exception {
+    var author = signIn("requester");
+    var manager = signIn("manager.it");
+    jdbc.execute(
+        """
+        CREATE FUNCTION wait_for_resolution_test() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            PERFORM pg_advisory_xact_lock(4072);
+            RETURN NEW;
+        END;
+        $$;
+        CREATE TRIGGER wait_for_resolution_test BEFORE INSERT ON request_events
+        FOR EACH ROW WHEN (NEW.type IN ('ACCEPTED', 'RETURNED')) EXECUTE FUNCTION wait_for_resolution_test();
+        """);
+    try (var pool = Executors.newFixedThreadPool(2);
+        Connection barrier = dataSource.getConnection()) {
+      barrier.setAutoCommit(false);
+      for (boolean acceptFirst : List.of(true, false)) {
+        BUSINESS_TIME.set(Instant.parse(NOW));
+        String id = assignedIt(author, manager);
+        advance(1, ChronoUnit.HOURS);
+        var sent =
+            transition(
+                manager, id, "submit_result", Map.of("expectedVersion", 2, "text", "Решение"));
+        String resultId = sent.at("/request/result/id").asText();
+        var accept = Map.<String, Object>of("expectedVersion", 3, "resultId", resultId);
+        var returned =
+            Map.<String, Object>of(
+                "expectedVersion", 3, "resultId", resultId, "reason", "Доработка");
+        advance(2, ChronoUnit.HOURS);
+        var winnerKey = UUID.randomUUID();
+        var loserKey = UUID.randomUUID();
+        try {
+          try (var statement = barrier.createStatement()) {
+            statement.execute("SELECT pg_advisory_xact_lock(4072)");
+          }
+          var first =
+              pool.submit(
+                  () ->
+                      action(
+                          author,
+                          id,
+                          acceptFirst ? "accept" : "return",
+                          winnerKey,
+                          acceptFirst ? accept : returned));
+          awaitWait("advisory");
+          var second =
+              pool.submit(
+                  () ->
+                      action(
+                          author,
+                          id,
+                          acceptFirst ? "return" : "accept",
+                          loserKey,
+                          acceptFirst ? returned : accept));
+          awaitWait("transactionid");
+          assertThat(first.isDone()).isFalse();
+          assertThat(second.isDone()).isFalse();
+          barrier.commit();
+          assertThat(first.get(10, TimeUnit.SECONDS).getStatusCode()).isEqualTo(HttpStatus.OK);
+          assertError(second.get(10, TimeUnit.SECONDS), HttpStatus.CONFLICT, "STALE_VERSION");
+        } finally {
+          barrier.rollback();
+        }
+        var request = body(get(REQUESTS + "/" + id, manager));
+        assertThat(request.path("version").asInt()).isEqualTo(4);
+        assertThat(request.path("status").asText())
+            .isEqualTo(acceptFirst ? "ACCEPTED" : "IN_PROGRESS");
+        if (acceptFirst) {
+          assertThat(request.path("terminalLate").asBoolean(true)).isFalse();
+          advance(1, ChronoUnit.HOURS);
+          assertThat(body(get(REQUESTS + "/" + id, manager)).at("/durations/calendarMs").asLong())
+              .isEqualTo(10_800_000);
+          for (boolean late : List.of(true, false)) {
+            assertThat(ids(get(REQUESTS + "?status=ACCEPTED&openLate=" + late, manager)))
+                .doesNotContain(id);
+          }
+        }
+        assertThat(body(get(REQUESTS + "/" + id + "/history", manager)).path("total").asInt())
+            .isEqualTo(4);
+        assertThat(count("SELECT count(*) FROM idempotency_records WHERE key = ?", loserKey))
+            .isZero();
+      }
+    } finally {
+      jdbc.execute(
+          "DROP TRIGGER wait_for_resolution_test ON request_events; DROP FUNCTION wait_for_resolution_test()");
+    }
+  }
+
+  @Test
+  void t05SubmissionRacesReassignmentAndRetryOnPostgres() throws Exception {
+    var author = signIn("requester");
+    var manager = signIn("manager.it");
+    var executor = signIn("executor.it");
+    jdbc.execute(
+        """
+        CREATE FUNCTION wait_for_submission_test() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            PERFORM pg_advisory_xact_lock(4073);
+            RETURN NEW;
+        END;
+        $$;
+        CREATE TRIGGER wait_for_submission_test BEFORE INSERT ON request_events
+        FOR EACH ROW WHEN (NEW.type IN ('RESULT_SUBMITTED', 'REASSIGNED'))
+        EXECUTE FUNCTION wait_for_submission_test();
+        """);
+    try (var pool = Executors.newFixedThreadPool(2);
+        Connection barrier = dataSource.getConnection()) {
+      barrier.setAutoCommit(false);
+      for (String scenario : List.of("transfer", "submit", "retry")) {
+        String id = assignedIt(author, manager);
+        boolean transferFirst = scenario.equals("transfer");
+        boolean retry = scenario.equals("retry");
+        var firstKey = UUID.randomUUID();
+        var secondKey = retry ? firstKey : UUID.randomUUID();
+        var submission = Map.<String, Object>of("expectedVersion", 2, "text", "Проверьте доступ");
+        var reassignment = assignment(SECOND_IT_EXECUTOR, 2);
+        try {
+          try (var statement = barrier.createStatement()) {
+            statement.execute("SELECT pg_advisory_xact_lock(4073)");
+          }
+          var first =
+              pool.submit(
+                  () ->
+                      transferFirst
+                          ? action(manager, id, "reassign", firstKey, reassignment)
+                          : action(executor, id, "submit_result", firstKey, submission));
+          awaitWait("advisory");
+          var second =
+              pool.submit(
+                  () ->
+                      transferFirst || retry
+                          ? action(executor, id, "submit_result", secondKey, submission)
+                          : action(manager, id, "reassign", secondKey, reassignment));
+          awaitWait("transactionid");
+          barrier.commit();
+          var winner = first.get(10, TimeUnit.SECONDS);
+          var follower = second.get(10, TimeUnit.SECONDS);
+          assertThat(winner.getStatusCode()).isEqualTo(HttpStatus.OK);
+          if (retry) {
+            assertThat(follower.getStatusCode()).isEqualTo(HttpStatus.OK);
+            assertThat(body(follower).path("replayed").asBoolean()).isTrue();
+            assertThat(body(follower).path("eventId")).isEqualTo(body(winner).path("eventId"));
+            assertThat(body(follower).path("entityId")).isEqualTo(body(winner).path("entityId"));
+          } else {
+            assertError(
+                follower,
+                transferFirst ? HttpStatus.NOT_FOUND : HttpStatus.CONFLICT,
+                transferFirst ? "NOT_FOUND" : "STALE_VERSION");
+            assertThat(count("SELECT count(*) FROM idempotency_records WHERE key = ?", secondKey))
+                .isZero();
+          }
+        } finally {
+          barrier.rollback();
+        }
+        assertThat(
+                count(
+                    "SELECT count(*) FROM result_revisions WHERE request_id = ?",
+                    UUID.fromString(id)))
+            .isEqualTo(transferFirst ? 0 : 1);
+        assertThat(body(get(REQUESTS + "/" + id, manager)).path("version").asInt()).isEqualTo(3);
+        assertThat(body(get(REQUESTS + "/" + id + "/history", manager)).path("total").asInt())
+            .isEqualTo(3);
+      }
+    } finally {
+      jdbc.execute(
+          "DROP TRIGGER wait_for_submission_test ON request_events; DROP FUNCTION wait_for_submission_test()");
+    }
+  }
+
+  @Test
+  void t05SameProblemHasIndependentAcceptancesAndValidatesTransitionBodies() {
+    var firstAuthor = signIn("requester");
+    var secondAuthor = signIn("requester.other");
+    var manager = signIn("manager.it");
+    var form = it("Одна проблема с доступом");
+    var key = UUID.randomUUID();
+    var first = create(firstAuthor, key, form);
+    assertThat(first.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+    String firstId = body(first).path("requestId").asText();
+    form.put("projectId", PILOT);
+    var second = create(secondAuthor, key, form);
+    assertThat(second.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+    String secondId = body(second).path("requestId").asText();
+    assertThat(secondId).isNotEqualTo(firstId);
+    var retry = create(secondAuthor, key, form);
+    assertThat(retry.getStatusCode()).isEqualTo(HttpStatus.OK);
+    assertThat(body(retry).path("requestId").asText()).isEqualTo(secondId);
+    assertThat(ids(get(REQUESTS, secondAuthor))).contains(secondId).doesNotContain(firstId);
+    assertError(get(REQUESTS + "/" + secondId, firstAuthor), HttpStatus.NOT_FOUND, "NOT_FOUND");
+    for (String id : List.of(firstId, secondId)) {
+      transition(manager, id, "assign", assignment(IT_EXECUTOR, 1));
+    }
+    assertFieldError(
+        action(
+            manager,
+            firstId,
+            "submit_result",
+            UUID.randomUUID(),
+            Map.of("expectedVersion", 2, "text", "Решение", "status", "ACCEPTED")),
+        "status");
+    assertFieldError(
+        action(
+            manager,
+            firstId,
+            "submit_result",
+            UUID.randomUUID(),
+            Map.of("expectedVersion", 2, "text", "x".repeat(2001))),
+        "text");
+    String firstResult =
+        transition(
+                manager,
+                firstId,
+                "submit_result",
+                Map.of("expectedVersion", 2, "text", "Доступ восстановлен"))
+            .at("/entityId")
+            .asText();
+    String secondResult =
+        transition(
+                manager,
+                secondId,
+                "submit_result",
+                Map.of("expectedVersion", 2, "text", "Доступ восстановлен"))
+            .at("/entityId")
+            .asText();
+    var secondAcceptance = Map.<String, Object>of("expectedVersion", 3, "resultId", secondResult);
+    assertError(
+        action(firstAuthor, secondId, "accept", UUID.randomUUID(), secondAcceptance),
+        HttpStatus.NOT_FOUND,
+        "NOT_FOUND");
+    assertError(
+        action(
+            secondAuthor,
+            secondId,
+            "accept",
+            UUID.randomUUID(),
+            Map.of("expectedVersion", 3, "resultId", firstResult)),
+        HttpStatus.CONFLICT,
+        "STALE_TARGET");
+    assertError(
+        action(
+            new Client(secondAuthor.cookie(), null),
+            secondId,
+            "accept",
+            UUID.randomUUID(),
+            secondAcceptance),
+        HttpStatus.FORBIDDEN,
+        "CSRF_INVALID");
+    transition(
+        firstAuthor, firstId, "accept", Map.of("expectedVersion", 3, "resultId", firstResult));
+    assertThat(body(get(REQUESTS + "/" + secondId, secondAuthor)).path("status").asText())
+        .isEqualTo("WAITING_ACCEPTANCE");
+    transition(secondAuthor, secondId, "accept", secondAcceptance);
+  }
+
+  @Test
+  void t05CommitFailureRollsBackRevisionAndAllowsTheSameIntentToRetry() {
+    var author = signIn("requester");
+    var manager = signIn("manager.it");
+    String id = assignedIt(author, manager);
+    var key = UUID.randomUUID();
+    var input = Map.<String, Object>of("expectedVersion", 2, "text", "Готово");
+    jdbc.execute(
+        """
+        CREATE FUNCTION fail_result_test() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            RAISE EXCEPTION 'synthetic result commit failure';
+        END;
+        $$;
+        CREATE CONSTRAINT TRIGGER fail_result_test AFTER INSERT ON request_events
+        DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+        WHEN (NEW.type = 'RESULT_SUBMITTED') EXECUTE FUNCTION fail_result_test();
+        """);
+    try {
+      assertError(
+          action(manager, id, "submit_result", key, input),
+          HttpStatus.INTERNAL_SERVER_ERROR,
+          "INTERNAL_ERROR");
+      assertThat(body(get(REQUESTS + "/" + id, manager)).path("version").asInt()).isEqualTo(2);
+      assertThat(body(get(REQUESTS + "/" + id + "/history", manager)).path("total").asInt())
+          .isEqualTo(2);
+      assertThat(count("SELECT count(*) FROM idempotency_records WHERE key = ?", key)).isZero();
+      assertThat(
+              count(
+                  "SELECT count(*) FROM result_revisions WHERE request_id = ?",
+                  UUID.fromString(id)))
+          .isZero();
+    } finally {
+      jdbc.execute(
+          "DROP TRIGGER fail_result_test ON request_events; DROP FUNCTION fail_result_test()");
+    }
+    var sent = action(manager, id, "submit_result", key, input);
+    assertThat(sent.getStatusCode()).isEqualTo(HttpStatus.OK);
+    String resultId = body(sent).at("/request/result/id").asText();
+    transition(author, id, "accept", Map.of("expectedVersion", 3, "resultId", resultId));
+    var replay = action(manager, id, "submit_result", key, input);
+    assertThat(replay.getStatusCode()).isEqualTo(HttpStatus.OK);
+    assertThat(body(replay).path("eventId")).isEqualTo(body(sent).path("eventId"));
+    assertThat(body(replay).path("entityId").asText()).isEqualTo(resultId);
+    assertThat(body(replay).at("/request/status").asText()).isEqualTo("ACCEPTED");
+    assertError(
+        action(manager, id, "submit_result", key, Map.of("expectedVersion", 2, "text", "Другое")),
+        HttpStatus.CONFLICT,
+        "IDEMPOTENCY_CONFLICT");
+  }
+
+  private String assignedIt(Client author, Client manager) {
+    var form = it("Проверка рабочего процесса");
+    form.put("requestedDueAt", "2026-12-02T15:00:00.000Z");
+    var created = create(author, UUID.randomUUID(), form);
+    assertThat(created.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+    String id = body(created).path("requestId").asText();
+    transition(manager, id, "assign", assignment(IT_EXECUTOR, 1));
+    return id;
+  }
+
+  private JsonNode transition(Client client, String id, String code, Map<String, Object> input) {
+    var response = action(client, id, code, UUID.randomUUID(), input);
+    assertThat(response.getStatusCode())
+        .as("%s: %s", code, response.getBody())
+        .isEqualTo(HttpStatus.OK);
+    return body(response);
+  }
+
+  private void advance(long amount, ChronoUnit unit) {
+    BUSINESS_TIME.updateAndGet(current -> current.plus(amount, unit));
   }
 
   private String createItForAssignment(Client author) {

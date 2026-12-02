@@ -88,23 +88,31 @@ def request_snapshot(compose):
             "-U", "service_requests", "-d", "service_requests", "-c",
             "SELECT count(*) FILTER (WHERE i.operation = 'create') || ':' || "
             "count(*) FILTER (WHERE i.operation = 'assign') || ':' || "
-            "count(*) FILTER (WHERE i.operation = 'reassign') || ':' || md5(string_agg("
+            "count(*) FILTER (WHERE i.operation = 'reassign') || ':' || "
+            "count(*) FILTER (WHERE i.operation = 'accept') || ':' || md5(string_agg("
             "(to_jsonb(r) || jsonb_build_object('event', to_jsonb(e), 'intent', to_jsonb(i)))::text,"
             "'|' ORDER BY r.id, e.id)) "
             "FROM service_requests.requests r "
             "JOIN service_requests.request_events e ON e.request_id = r.id "
-            "JOIN service_requests.idempotency_records i ON i.request_id = r.id AND i.event_id = e.id",
+            "JOIN service_requests.idempotency_records i ON i.request_id = r.id AND i.event_id = e.id; "
+            "SELECT md5(string_agg(to_jsonb(c)::text, '|' ORDER BY c.id)) "
+            "FROM service_requests.clarification_intervals c; "
+            "SELECT md5(string_agg(to_jsonb(v)::text, '|' ORDER BY v.id)) "
+            "FROM service_requests.result_revisions v",
         ],
         capture=True,
     )
-    counts, _, digest = snapshot.rpartition(":")
-    if not digest:
+    lines = snapshot.splitlines()
+    if len(lines) != 3 or not all(lines):
         raise RuntimeError("The workflow did not persist request and audit records")
-    created, assigned, reassigned = map(int, counts.split(":"))
+    counts, _, _ = lines[0].rpartition(":")
+    created, assigned, reassigned, accepted = map(int, counts.split(":"))
     if created < 2:
         raise RuntimeError("Creation and assignment flows did not persist their data")
     if assigned < 1 or reassigned < 1:
         raise RuntimeError("Assignment or reassignment did not persist its data")
+    if accepted < 1:
+        raise RuntimeError("Acceptance did not persist its data")
     return snapshot
 
 
@@ -129,8 +137,28 @@ def assignment_before_restart(compose):
     return expected
 
 
-def verify_assignment_replay(compose, expected):
-    request_id, key, event_id, assignee, current_version = expected
+def acceptance_before_restart(compose):
+    stored = run(
+        [
+            *compose, "exec", "-T", "db", "psql", "-XAt", "-v", "ON_ERROR_STOP=1",
+            "-U", "service_requests", "-d", "service_requests", "-c",
+            "SELECT r.id, i.key, i.event_id, r.result_id, r.version "
+            "FROM service_requests.idempotency_records i "
+            "JOIN service_requests.requests r ON i.request_id = r.id "
+            "JOIN service_requests.users u ON i.actor_id = u.id "
+            "WHERE i.operation = 'accept' AND u.username = 'requester' AND r.status = 'ACCEPTED' "
+            "ORDER BY r.id LIMIT 1",
+        ],
+        capture=True,
+    )
+    expected = stored.split("|")
+    if len(expected) != 5:
+        raise RuntimeError("No demo acceptance for the restart check")
+    return expected
+
+
+def verify_action_replay(compose, expected, username, action, field, submitted_version):
+    request_id, key, event_id, target, current_version = expected
     address = run([*compose, "port", "app", "8080"], capture=True)
     if not address.startswith("127.0.0.1:"):
         raise RuntimeError("The isolated app has no loopback address")
@@ -141,31 +169,32 @@ def verify_assignment_replay(compose, expected):
         headers = {"Content-Type": "application/json", **(headers or {})}
         with browser.open(Request(f"http://{address}{path}", data, headers), timeout=10) as reply:
             if reply.status != 200:
-                raise RuntimeError("Unexpected HTTP status during the assignment restart check")
+                raise RuntimeError(f"Unexpected HTTP status during the {action} restart check")
             return json.load(reply)
 
     try:
         token = api("/api/auth/csrf")["token"]
         api(
             "/api/auth/login",
-            {"username": "manager.it", "password": "Demo-T02-2026!"},
+            {"username": username, "password": "Demo-T02-2026!"},
             {"X-CSRF-Token": token},
         )
         token = api("/api/auth/csrf")["token"]
         replay = api(
-            f"/api/requests/{request_id}/actions/assign",
-            {"assigneeId": assignee, "expectedVersion": 1},
+            f"/api/requests/{request_id}/actions/{action}",
+            {field: target, "expectedVersion": submitted_version},
             {"X-CSRF-Token": token, "Idempotency-Key": key},
         )
     except (URLError, ValueError, KeyError) as error:
-        raise RuntimeError("Could not replay the demo assignment after restart") from error
+        raise RuntimeError(f"Could not replay the demo {action} after restart") from error
     if (
         replay.get("requestId") != request_id
         or replay.get("eventId") != event_id
         or replay.get("replayed") is not True
         or replay.get("request", {}).get("version") != int(current_version)
     ):
-        raise RuntimeError("Assignment replay after restart returned a different effect or version")
+        raise RuntimeError(f"{action} replay after restart returned a different effect or version")
+    return replay["request"]
 
 
 def smoke(compose):
@@ -177,6 +206,7 @@ def smoke(compose):
     service(compose, "e2e")
     requests_before = request_snapshot(compose)
     assignment = assignment_before_restart(compose)
+    acceptance = acceptance_before_restart(compose)
     run([*compose, "stop", "db"])
     verify_health(compose, "liveness", "200", "UP")
     verify_health(compose, "readiness", "503", "DOWN")
@@ -185,10 +215,15 @@ def smoke(compose):
         raise RuntimeError("The PostgreSQL container was not recreated")
     if baseline_installed_at(compose) != installed_at:
         raise RuntimeError("Flyway history changed after recreating the containers")
-    verify_assignment_replay(compose, assignment)
+    verify_action_replay(compose, assignment, "manager.it", "assign", "assigneeId", 1)
+    accepted = verify_action_replay(
+        compose, acceptance, "requester", "accept", "resultId", int(acceptance[4]) - 1
+    )
+    if accepted.get("status") != "ACCEPTED" or (accepted.get("result") or {}).get("id") != acceptance[3]:
+        raise RuntimeError("The accepted result changed after restart")
     if request_snapshot(compose) != requests_before:
         raise RuntimeError("Request, audit or idempotency records changed after restart")
-    print("Smoke passed: SPA, readiness, Flyway, durable request and assignment records, assignment replay", flush=True)
+    print("Smoke passed: SPA, readiness, Flyway, durable workflow records, assignment and acceptance replay", flush=True)
 
 
 def verify_health(compose, endpoint, expected_code, expected_status):

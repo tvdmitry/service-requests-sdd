@@ -5,10 +5,12 @@ import {
   isUuid,
   requestsApi,
   type Detail,
+  type RequestEvent,
   type Row,
 } from "../../shared/api/requests";
 import { roleNames, type Role } from "../../shared/api/session";
 import { AssignmentForm } from "./AssignmentForm";
+import { TransitionForms } from "./TransitionForms";
 import { issueTypes } from "./requestForm";
 import { useRequestResource, useRequestSession } from "./useRequestResource";
 
@@ -16,13 +18,29 @@ const dateFormat = new Intl.DateTimeFormat("ru-RU", {
   dateStyle: "medium",
   timeStyle: "short",
 });
-const statuses = { NEW: "Новая", IN_PROGRESS: "В работе" };
+const statuses = {
+  NEW: "Новая",
+  IN_PROGRESS: "В работе",
+  WAITING_CLARIFICATION: "На уточнении",
+  WAITING_ACCEPTANCE: "На приёмке",
+  ACCEPTED: "Принята",
+};
 const actions = {
   ASSIGN: "Назначить исполнителя",
   PERFORM_WORK: "Выполнить заявку",
+  REWORK_RESULT: "Доработать результат",
+  ANSWER_CLARIFICATION: "Ответить на уточнение",
+  REVIEW_RESULT: "Проверить и принять или вернуть результат",
 };
-const reasons = { UNASSIGNED: "Без назначения" };
-const dueKinds = { REQUESTED: "Запрошенный срок" };
+const reasons = {
+  UNASSIGNED: "Без назначения",
+  CLARIFICATION_REQUIRED: "Ожидается уточнение",
+  ACCEPTANCE_REQUIRED: "Ожидается приёмка",
+};
+const dueKinds = {
+  REQUESTED: "Запрошенный срок",
+  PROMISED: "Согласованный срок",
+};
 
 export function requestListTitle(role: Role) {
   if (role === "REQUESTER") return "Мои заявки";
@@ -68,10 +86,14 @@ export function RequestListPage() {
                     {statuses[row.status]} · {dueKinds[row.dueKind]}{" "}
                     {date(row.effectiveDueAt)}
                   </span>
-                  <span>
-                    {row.blockedReason && `${reasons[row.blockedReason]} · `}
-                    {actions[row.nextAction.code]}
-                  </span>
+                  {row.nextAction && (
+                    <span>
+                      {row.blockedReason && `${reasons[row.blockedReason]} · `}
+                      {actions[row.nextAction.code]} ·{" "}
+                      {roleNames[row.nextAction.role]}
+                    </span>
+                  )}
+                  {row.terminalLate && <span>Принята с опозданием</span>}
                   <RequestAttention row={row} />
                 </li>
               ))}
@@ -113,6 +135,7 @@ export function RequestDetailPage() {
 }
 
 function Card({ id }: { id: string }) {
+  const { account } = useRequestSession();
   const [conflict, setConflict] = useState("");
   const load = useCallback(
     (signal: AbortSignal) => requestsApi.detail(id, signal),
@@ -134,18 +157,26 @@ function Card({ id }: { id: string }) {
       ) : (
         <>
           <RequestDetails detail={result.data} />
-          {result.data.availableActions.map((action) => (
-            <AssignmentForm
-              key={action}
-              action={action}
-              id={id}
-              version={result.data.version}
-              onRefresh={refresh}
-            />
-          ))}
-          <RequestHistory id={id} />
+          {result.data.availableActions.map((action) =>
+            action === "assign" || action === "reassign" ? (
+              <AssignmentForm
+                key={action}
+                action={action}
+                id={id}
+                version={result.data.version}
+                onRefresh={refresh}
+              />
+            ) : null,
+          )}
         </>
       )}
+      <TransitionForms
+        key={account.id}
+        id={id}
+        detail={result && "data" in result ? result.data : null}
+        onRefresh={refresh}
+      />
+      {result && "data" in result && <RequestHistory id={id} />}
       <button type="button" disabled={!result} onClick={() => refresh()}>
         Обновить карточку
       </button>
@@ -154,15 +185,25 @@ function Card({ id }: { id: string }) {
 }
 
 function RequestAttention({ row }: { row: Row }) {
-  const labels = { ASSIGN: "Требует назначения", OPEN_LATE: "Просрочена" };
+  const labels = {
+    ASSIGN: "Требует назначения",
+    REWORK_RESULT: "Результат возвращён на доработку",
+    ANSWER_CLARIFICATION: "Требуется ответ на вопрос",
+    REVIEW_RESULT: "Результат ожидает вашего решения",
+    ACCEPTANCE_OVER_24H: "Ожидание приёмки от 24 часов",
+    OPEN_LATE: "Просрочена",
+  };
   return (
-    row.attention.length > 0 && (
-      <ul className="request-attention" aria-label="Сигналы внимания">
-        {row.attention.map((item) => (
-          <li key={item.code}>{labels[item.code]}</li>
-        ))}
-      </ul>
-    )
+    <>
+      {row.acceptanceOver24h && <span>Требует внимания</span>}
+      {row.attention.length > 0 && (
+        <ul className="request-attention" aria-label="Сигналы внимания">
+          {row.attention.map((item) => (
+            <li key={item.code}>{labels[item.code]}</li>
+          ))}
+        </ul>
+      )}
+    </>
   );
 }
 
@@ -185,20 +226,40 @@ function RequestDetails({ detail }: { detail: Detail }) {
             <dd>{reasons[detail.blockedReason]}</dd>
           </>
         )}
-        <dt>Следующий шаг</dt>
-        <dd>
-          <span>{actions[detail.nextAction.code]}</span>
-          <br />
-          {roleNames[detail.nextAction.role]}
-        </dd>
+        {detail.nextAction && (
+          <>
+            <dt>Следующий шаг</dt>
+            <dd>
+              <span>{actions[detail.nextAction.code]}</span>
+              <br />
+              {roleNames[detail.nextAction.role]}
+            </dd>
+          </>
+        )}
         <dt>Создана</dt>
         <dd>{date(detail.createdAt)}</dd>
         <dt>{dueKinds[detail.dueKind]}</dt>
         <dd>{date(detail.effectiveDueAt)}</dd>
+        {detail.terminalAt && (
+          <>
+            <dt>Время приёмки</dt>
+            <dd>
+              {date(detail.terminalAt)}
+              {detail.terminalLate && " · с опозданием"}
+            </dd>
+          </>
+        )}
         <dt>Данные на</dt>
         <dd>{date(detail.asOf)}</dd>
       </dl>
       <RequestAttention row={detail} />
+      {detail.result && (
+        <section aria-labelledby="request-result">
+          <h3 id="request-result">Результат</h3>
+          <p className="request-description">{detail.result.text}</p>
+          <p>Передан {date(detail.result.submittedAt)}</p>
+        </section>
+      )}
       <h3>Описание</h3>
       <p className="request-description">{detail.description}</p>
       <h3>Реквизиты услуги</h3>
@@ -298,19 +359,7 @@ function RequestHistory({ id }: { id: string }) {
                   <span>
                     {date(event.at)} · {event.actorName}
                   </span>
-                  {event.type !== "CREATED" && (
-                    <>
-                      {event.details.previousAssigneeName && (
-                        <span>
-                          Прежний исполнитель:{" "}
-                          {event.details.previousAssigneeName}
-                        </span>
-                      )}
-                      <span>
-                        Новый исполнитель: {event.details.newAssigneeName}
-                      </span>
-                    </>
-                  )}
+                  <HistoryDetails event={event} />
                 </li>
               ))}
             </ol>
@@ -344,4 +393,49 @@ const eventNames = {
   CREATED: "Заявка создана",
   ASSIGNED: "Назначен исполнитель",
   REASSIGNED: "Исполнитель изменён",
+  CLARIFICATION_ASKED: "Запрошено уточнение",
+  CLARIFICATION_ANSWERED: "Получен ответ на уточнение",
+  RESULT_SUBMITTED: "Передан результат",
+  RETURNED: "Результат возвращён",
+  ACCEPTED: "Результат принят",
 };
+
+function HistoryDetails({ event }: { event: RequestEvent }) {
+  switch (event.type) {
+    case "CREATED":
+      return null;
+    case "ASSIGNED":
+    case "REASSIGNED":
+      return (
+        <>
+          {event.details.previousAssigneeName && (
+            <span>
+              Прежний исполнитель: {event.details.previousAssigneeName}
+            </span>
+          )}
+          <span>Новый исполнитель: {event.details.newAssigneeName}</span>
+        </>
+      );
+    case "CLARIFICATION_ASKED":
+    case "CLARIFICATION_ANSWERED":
+      return <span className="request-description">{event.details.text}</span>;
+    case "RESULT_SUBMITTED":
+      return (
+        <>
+          <span>Ревизия {event.details.revisionNumber}</span>
+          <span className="request-description">{event.details.text}</span>
+        </>
+      );
+    case "RETURNED":
+      return (
+        <span className="request-description">{event.details.reason}</span>
+      );
+    case "ACCEPTED":
+      return (
+        <span>
+          {event.details.terminalLate ? "С опозданием" : "В срок"} ·{" "}
+          {dueKinds[event.details.dueKind]} {date(event.details.effectiveDueAt)}
+        </span>
+      );
+  }
+}

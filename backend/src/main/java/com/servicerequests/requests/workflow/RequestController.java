@@ -90,6 +90,30 @@ class RequestController {
             UUID.fromString(CorrelationIdFilter.id(request))));
   }
 
+  @PostMapping(
+      path = "/{id}/actions/{action:ask|answer|submit_result|accept|return}",
+      consumes = MediaType.APPLICATION_JSON_VALUE)
+  ResponseEntity<RequestViews.Mutation> transition(
+      @AuthenticationPrincipal Account actor,
+      @PathVariable String id,
+      @PathVariable String action,
+      @RequestHeader("Idempotency-Key") String key,
+      @RequestHeader(name = "X-Expected-Account", required = false) String expectedAccount,
+      @RequestHeader(HttpHeaders.CONTENT_TYPE) MediaType contentType,
+      @RequestBody byte[] body,
+      HttpServletRequest request) {
+    UUID uuid = submissionKey(actor, key, expectedAccount);
+    var command = RequestTransition.Action.fromPath(action);
+    return noStore(
+        workflow.transition(
+            actor,
+            CreateRequest.parseId(id),
+            command,
+            uuid,
+            RequestTransition.parse(command, readBody(contentType, body)),
+            UUID.fromString(CorrelationIdFilter.id(request))));
+  }
+
   @GetMapping
   ResponseEntity<RequestViews.Page<RequestViews.Row>> list(
       @AuthenticationPrincipal Account actor, @RequestParam MultiValueMap<String, String> query) {

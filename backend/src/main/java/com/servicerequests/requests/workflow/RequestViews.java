@@ -3,11 +3,11 @@ package com.servicerequests.requests.workflow;
 import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.servicerequests.auth.access.Account;
+import com.servicerequests.auth.access.Account.Role;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 
 final class RequestViews {
@@ -28,6 +28,22 @@ final class RequestViews {
   record Contacts(Contact author, Contact assignee, Contact service) {}
 
   record Durations(long calendarMs, long clarificationMs, long calendarWithoutClarificationMs) {}
+
+  record Revision(UUID id, String text, String submittedAt) {
+    Instant submittedTime() {
+      return Instant.parse(submittedAt);
+    }
+
+    Instant attentionAt() {
+      return submittedTime().plus(Duration.ofHours(24));
+    }
+
+    boolean needsAttention(Instant asOf) {
+      return !asOf.isBefore(attentionAt());
+    }
+  }
+
+  record Outcome(Instant at, Instant effectiveDueAt, String dueKind, boolean late) {}
 
   record Row(
       UUID id,
@@ -54,7 +70,7 @@ final class RequestViews {
       String requestedDueAt,
       String initialPromisedDueAt,
       String currentDueAt,
-      JsonNode result,
+      Revision result,
       JsonNode proposal,
       String terminalAt,
       String refusalReason,
@@ -62,7 +78,7 @@ final class RequestViews {
       Durations durations,
       List<String> availableActions) {}
 
-  record Event(UUID id, String type, String at, String actorName, Map<String, String> details) {}
+  record Event(UUID id, String type, String at, String actorName, JsonNode details) {}
 
   record Mutation(UUID requestId, UUID eventId, UUID entityId, boolean replayed, Detail request) {}
 
@@ -79,41 +95,92 @@ final class RequestViews {
       Contact author,
       Contact department,
       UUID assigneeId,
-      Contact assignee) {
+      Contact assignee,
+      Revision result,
+      Instant clarificationStartedAt,
+      Instant returnedAt,
+      Outcome outcome) {
     Row row(Account viewer, Instant asOf) {
-      boolean unassigned = assigneeId == null;
-      boolean late = asOf.isAfter(requestedDueAt);
+      Instant effectiveDueAt = outcome == null ? requestedDueAt : outcome.effectiveDueAt();
+      boolean late = outcome == null && asOf.isAfter(effectiveDueAt);
+      boolean acceptanceOver24h =
+          "WAITING_ACCEPTANCE".equals(status) && result.needsAttention(asOf);
+      Role role = viewer.role();
+      boolean serviceViewer = role == Role.EXECUTOR || role == Role.SERVICE_MANAGER;
       List<Attention> attention = new ArrayList<>();
-      if (unassigned && viewer.role() == Account.Role.SERVICE_MANAGER) {
-        attention.add(new Attention("ASSIGN", CreateRequest.timestamp(createdAt)));
+      String blockedReason = null;
+      NextAction nextAction = null;
+      switch (status) {
+        case "NEW" -> {
+          blockedReason = "UNASSIGNED";
+          nextAction = new NextAction("ASSIGN", Role.SERVICE_MANAGER);
+          if (role == Role.SERVICE_MANAGER) attention.add(attention("ASSIGN", createdAt));
+        }
+        case "IN_PROGRESS" -> {
+          nextAction =
+              new NextAction(returnedAt == null ? "PERFORM_WORK" : "REWORK_RESULT", Role.EXECUTOR);
+          if (serviceViewer && returnedAt != null)
+            attention.add(attention("REWORK_RESULT", returnedAt));
+        }
+        case "WAITING_CLARIFICATION" -> {
+          blockedReason = "CLARIFICATION_REQUIRED";
+          nextAction = new NextAction("ANSWER_CLARIFICATION", Role.REQUESTER);
+          if (role == Role.REQUESTER)
+            attention.add(attention("ANSWER_CLARIFICATION", clarificationStartedAt));
+        }
+        case "WAITING_ACCEPTANCE" -> {
+          blockedReason = "ACCEPTANCE_REQUIRED";
+          nextAction = new NextAction("REVIEW_RESULT", Role.REQUESTER);
+          if (role == Role.REQUESTER)
+            attention.add(attention("REVIEW_RESULT", result.submittedTime()));
+          if (serviceViewer && acceptanceOver24h)
+            attention.add(attention("ACCEPTANCE_OVER_24H", result.attentionAt()));
+        }
+        default -> {
+          if (outcome == null) throw new IllegalStateException("Unknown request state " + status);
+        }
       }
       if (late) {
-        attention.add(
-            new Attention("OPEN_LATE", CreateRequest.timestamp(requestedDueAt.plusMillis(1))));
+        attention.add(attention("OPEN_LATE", effectiveDueAt.plusMillis(1)));
       }
       return new Row(
           id,
           project,
           service,
           status,
-          unassigned ? department.displayName() : assignee.displayName(),
+          assigneeId == null ? department.displayName() : assignee.displayName(),
           CreateRequest.timestamp(createdAt),
-          CreateRequest.timestamp(requestedDueAt),
-          "REQUESTED",
+          CreateRequest.timestamp(effectiveDueAt),
+          outcome == null ? "REQUESTED" : outcome.dueKind(),
           late,
-          null,
-          false,
-          unassigned
-              ? new NextAction("ASSIGN", Account.Role.SERVICE_MANAGER)
-              : new NextAction("PERFORM_WORK", Account.Role.EXECUTOR),
-          unassigned ? "UNASSIGNED" : null,
+          outcome == null ? null : outcome.late(),
+          acceptanceOver24h,
+          nextAction,
+          blockedReason,
           List.copyOf(attention));
     }
 
-    Detail detail(Account viewer, Instant asOf, JsonNode details) {
-      long elapsed = Duration.between(createdAt, asOf).toMillis();
+    Instant stopAt(Instant asOf) {
+      return outcome == null ? asOf : outcome.at();
+    }
+
+    Detail detail(Account viewer, Instant asOf, JsonNode details, long clarificationMs) {
+      long elapsed = Duration.between(createdAt, stopAt(asOf)).toMillis();
       var duration =
-          viewer.role() == Account.Role.REQUESTER ? null : new Durations(elapsed, 0, elapsed);
+          viewer.role() == Role.REQUESTER
+              ? null
+              : new Durations(elapsed, clarificationMs, elapsed - clarificationMs);
+      List<String> available = new ArrayList<>();
+      if (viewer.role() == Role.SERVICE_MANAGER) {
+        for (var assignment : RequestAssignment.Action.values()) {
+          if (assignment.fromStatuses.contains(status)) available.add(assignment.code);
+        }
+      }
+      for (var transition : RequestTransition.Action.values()) {
+        if (transition.from.equals(status) && transition.allows(viewer.role())) {
+          available.add(transition.code);
+        }
+      }
       return new Detail(
           row(viewer, asOf),
           CreateRequest.timestamp(asOf),
@@ -123,15 +190,17 @@ final class RequestViews {
           CreateRequest.timestamp(requestedDueAt),
           null,
           null,
+          result,
           null,
-          null,
-          null,
+          outcome == null ? null : CreateRequest.timestamp(outcome.at()),
           null,
           new Contacts(author, assignee, department),
           duration,
-          viewer.role() == Account.Role.SERVICE_MANAGER
-              ? List.of(assigneeId == null ? "assign" : "reassign")
-              : List.of());
+          List.copyOf(available));
     }
+  }
+
+  private static Attention attention(String code, Instant since) {
+    return new Attention(code, CreateRequest.timestamp(since));
   }
 }

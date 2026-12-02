@@ -25,6 +25,22 @@ export type RequestInput = CommonForm & ServiceForm;
 export type ServiceCode = ServiceForm["serviceCode"];
 export type AssignmentAction = "assign" | "reassign";
 export type AssignmentInput = { assigneeId: string; expectedVersion: number };
+export type TransitionAction =
+  | "ask"
+  | "answer"
+  | "submit_result"
+  | "accept"
+  | "return";
+export type TransitionCommand =
+  | {
+      action: "ask" | "answer" | "submit_result";
+      input: { expectedVersion: number; text: string };
+    }
+  | { action: "accept"; input: { expectedVersion: number; resultId: string } }
+  | {
+      action: "return";
+      input: { expectedVersion: number; resultId: string; reason: string };
+    };
 export type RequestEvent = {
   id: string;
   at: string;
@@ -35,23 +51,67 @@ export type RequestEvent = {
       type: "ASSIGNED" | "REASSIGNED";
       details: { previousAssigneeName: string | null; newAssigneeName: string };
     }
+  | {
+      type: "CLARIFICATION_ASKED" | "CLARIFICATION_ANSWERED";
+      details: { intervalId: string; text: string };
+    }
+  | {
+      type: "RESULT_SUBMITTED";
+      details: { resultId: string; revisionNumber: number; text: string };
+    }
+  | { type: "RETURNED"; details: { resultId: string; reason: string } }
+  | {
+      type: "ACCEPTED";
+      details: {
+        resultId: string;
+        effectiveDueAt: string;
+        dueKind: Row["dueKind"];
+        terminalLate: boolean;
+      };
+    }
 );
 
 export type Row = {
   id: string;
   project: { id: string; name: string };
   service: { code: ServiceCode; name: string };
-  status: "NEW" | "IN_PROGRESS";
+  status:
+    | "NEW"
+    | "IN_PROGRESS"
+    | "WAITING_CLARIFICATION"
+    | "WAITING_ACCEPTANCE"
+    | "ACCEPTED";
   responsible: string;
   createdAt: string;
   effectiveDueAt: string;
-  dueKind: "REQUESTED";
+  dueKind: "REQUESTED" | "PROMISED";
   openLate: boolean;
-  terminalLate: null;
+  terminalLate: boolean | null;
   acceptanceOver24h: boolean;
-  nextAction: { code: "ASSIGN" | "PERFORM_WORK"; role: Role };
-  blockedReason: "UNASSIGNED" | null;
-  attention: { code: "ASSIGN" | "OPEN_LATE"; since: string }[];
+  nextAction: {
+    code:
+      | "ASSIGN"
+      | "PERFORM_WORK"
+      | "REWORK_RESULT"
+      | "ANSWER_CLARIFICATION"
+      | "REVIEW_RESULT";
+    role: Role;
+  } | null;
+  blockedReason:
+    | "UNASSIGNED"
+    | "CLARIFICATION_REQUIRED"
+    | "ACCEPTANCE_REQUIRED"
+    | null;
+  attention: {
+    code:
+      | "ASSIGN"
+      | "REWORK_RESULT"
+      | "ANSWER_CLARIFICATION"
+      | "REVIEW_RESULT"
+      | "ACCEPTANCE_OVER_24H"
+      | "OPEN_LATE";
+    since: string;
+  }[];
 };
 
 type Contact = { displayName: string; email: string };
@@ -62,9 +122,9 @@ type DetailFields = {
   requestedDueAt: string;
   initialPromisedDueAt: null;
   currentDueAt: null;
-  result: null;
+  result: { id: string; text: string; submittedAt: string } | null;
   proposal: null;
-  terminalAt: null;
+  terminalAt: string | null;
   refusalReason: null;
   contacts: { author: Contact; assignee: Contact | null; service: Contact };
   durations: {
@@ -72,7 +132,7 @@ type DetailFields = {
     clarificationMs: number;
     calendarWithoutClarificationMs: number;
   } | null;
-  availableActions: AssignmentAction[];
+  availableActions: (AssignmentAction | TransitionAction)[];
 };
 export type Detail = DetailFields &
   (Omit<Row, "service"> &
@@ -89,7 +149,7 @@ export type Detail = DetailFields &
 export type Mutation = {
   requestId: string;
   eventId: string;
-  entityId: null;
+  entityId: string | null;
   replayed: boolean;
   request: Detail;
 };
@@ -116,6 +176,33 @@ export function newIdempotencyKey() {
   ].join("-");
 }
 
+async function postAction(
+  id: string,
+  action: AssignmentAction | TransitionAction,
+  key: string,
+  input: AssignmentInput | TransitionCommand["input"],
+  accountId: string,
+  signal: AbortSignal,
+) {
+  const result = await postWithCsrf<Mutation>(
+    `/api/requests/${encodeURIComponent(id)}/actions/${action}`,
+    input,
+    {
+      headers: { "Idempotency-Key": key, "X-Expected-Account": accountId },
+      signal,
+    },
+  );
+  if (
+    result?.requestId !== id ||
+    typeof result.eventId !== "string" ||
+    !isUuid(result.eventId) ||
+    typeof result.replayed !== "boolean"
+  ) {
+    throw new Error("Сервер вернул нечитаемый результат отправки.");
+  }
+  return result;
+}
+
 export const requestsApi = {
   list: (page: number, signal: AbortSignal) =>
     request<Page<Row>>(`/api/requests?page=${page}`, { signal }),
@@ -126,31 +213,21 @@ export const requestsApi = {
       `/api/requests/${encodeURIComponent(id)}/history?page=${page}`,
       { signal },
     ),
-  assign: async (
+  assign: (
     id: string,
     action: AssignmentAction,
     key: string,
     input: AssignmentInput,
     accountId: string,
     signal: AbortSignal,
-  ) => {
-    const result = await postWithCsrf<Mutation>(
-      `/api/requests/${encodeURIComponent(id)}/actions/${action}`,
-      input,
-      {
-        headers: { "Idempotency-Key": key, "X-Expected-Account": accountId },
-        signal,
-      },
-    );
-    if (
-      result?.requestId !== id ||
-      typeof result.eventId !== "string" ||
-      !isUuid(result.eventId) ||
-      typeof result.replayed !== "boolean"
-    ) {
-      throw new Error("Сервер вернул нечитаемый результат отправки.");
-    }
-  },
+  ) => postAction(id, action, key, input, accountId, signal),
+  transition: (
+    id: string,
+    command: TransitionCommand,
+    key: string,
+    accountId: string,
+    signal: AbortSignal,
+  ) => postAction(id, command.action, key, command.input, accountId, signal),
   create: async (
     key: string,
     input: RequestInput,

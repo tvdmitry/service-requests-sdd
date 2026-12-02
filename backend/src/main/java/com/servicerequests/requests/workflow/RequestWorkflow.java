@@ -67,7 +67,7 @@ class RequestWorkflow {
                     CreateRequest.timestamp(input.requestedDueAt()),
                     "details",
                     details)));
-    var receipt = new RequestStore.Receipt(UUID.randomUUID(), UUID.randomUUID(), fingerprint);
+    var receipt = new RequestStore.Receipt(UUID.randomUUID(), UUID.randomUUID(), fingerprint, null);
     if (!store.reserve(actor, CREATE, key, receipt)) {
       return replay(actor, CREATE, key, receipt);
     }
@@ -96,7 +96,8 @@ class RequestWorkflow {
                     Map.of(
                         "requestId", requestId,
                         "assigneeId", input.assigneeId(),
-                        "expectedVersion", input.expectedVersion()))));
+                        "expectedVersion", input.expectedVersion()))),
+            null);
     if (!store.reserve(actor, action.code, key, receipt)) {
       return replay(actor, action.code, key, receipt);
     }
@@ -109,7 +110,7 @@ class RequestWorkflow {
     }
     var asOf = now();
     if (request.version() != input.expectedVersion()) throw ApiProblem.staleVersion();
-    if (!action.fromStatus.equals(request.status())) throw ApiProblem.notAllowedState();
+    if (!action.fromStatuses.contains(request.status())) throw ApiProblem.notAllowedState();
     if (input.assigneeId().equals(request.assigneeId())) {
       throw ApiProblem.validation("assigneeId", "Выберите другого исполнителя.");
     }
@@ -124,6 +125,87 @@ class RequestWorkflow {
     audit.put("newAssigneeName", assignee.displayName());
     store.assign(requestId, assignee.id());
     store.event(currentActor, receipt, action.eventType, asOf, serialize(audit), correlationId);
+    return mutation(receipt, currentActor, store.detail(currentActor, requestId), asOf, false);
+  }
+
+  @Transactional(isolation = Isolation.READ_COMMITTED)
+  public RequestViews.Mutation transition(
+      Account actor,
+      UUID requestId,
+      RequestTransition.Action action,
+      UUID key,
+      RequestTransition input,
+      UUID correlationId) {
+    UUID entityId =
+        switch (action) {
+          case ASK, SUBMIT_RESULT -> UUID.randomUUID();
+          default -> null;
+        };
+    var receipt =
+        new RequestStore.Receipt(
+            requestId,
+            UUID.randomUUID(),
+            fingerprint(serialize(input.canonical(requestId, action))),
+            entityId);
+    if (!store.reserve(actor, action.code, key, receipt)) {
+      return replay(actor, action.code, key, receipt);
+    }
+
+    store.lock(actor, requestId);
+    var currentActor = current(actor);
+    var request = store.detail(currentActor, requestId);
+    if (!action.allows(currentActor.role())) throw new AccessDeniedException("Action forbidden");
+    var asOf = now();
+    if (request.version() != input.expectedVersion()) throw ApiProblem.staleVersion();
+    if (!action.from.equals(request.status())) throw ApiProblem.notAllowedState();
+    if (input.resultId() != null && !input.resultId().equals(request.result().id())) {
+      throw ApiProblem.staleTarget();
+    }
+
+    var audit = new LinkedHashMap<String, Object>();
+    audit.put("previousStatus", request.status());
+    audit.put("newStatus", action.to);
+    UUID clarificationId = null;
+    UUID resultId = input.resultId();
+    RequestViews.Outcome outcome = null;
+    switch (action) {
+      case ASK -> {
+        store.openClarification(requestId, entityId, currentActor.id(), asOf);
+        clarificationId = entityId;
+      }
+      case ANSWER ->
+          clarificationId = store.answerClarification(requestId, currentActor.id(), asOf);
+      case SUBMIT_RESULT -> {
+        resultId = entityId;
+        audit.put(
+            "revisionNumber",
+            store.submitResult(requestId, resultId, currentActor.id(), asOf, input.message()));
+      }
+      case ACCEPT -> {
+        var due = request.requestedDueAt();
+        outcome = new RequestViews.Outcome(asOf, due, "REQUESTED", asOf.isAfter(due));
+        audit.put("effectiveDueAt", CreateRequest.timestamp(outcome.effectiveDueAt()));
+        audit.put("dueKind", outcome.dueKind());
+        audit.put("terminalLate", outcome.late());
+      }
+      case RETURN -> {
+        // The returned revision remains in history while the request is back in progress.
+      }
+    }
+    if (clarificationId != null) audit.put("intervalId", clarificationId);
+    if (resultId != null) audit.put("resultId", resultId);
+    if (input.message() != null) audit.put(action.messageField, input.message());
+    store.transition(
+        requestId, action.to, action == RequestTransition.Action.RETURN ? null : resultId, outcome);
+    store.event(
+        currentActor,
+        receipt,
+        action.eventType,
+        asOf,
+        serialize(audit),
+        correlationId,
+        clarificationId,
+        resultId);
     return mutation(receipt, currentActor, store.detail(currentActor, requestId), asOf, false);
   }
 
@@ -160,7 +242,7 @@ class RequestWorkflow {
   @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
   public RequestViews.Detail detail(Account actor, UUID id) {
     var snapshot = store.detail(actor, id);
-    return snapshot.detail(actor, now(), read(snapshot.detailsJson()));
+    return detail(actor, snapshot, now());
   }
 
   @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -178,9 +260,17 @@ class RequestWorkflow {
     return new RequestViews.Mutation(
         receipt.requestId(),
         receipt.eventId(),
-        null,
+        receipt.entityId(),
         replay,
-        request.detail(actor, asOf, read(request.detailsJson())));
+        detail(actor, request, asOf));
+  }
+
+  private RequestViews.Detail detail(Account actor, RequestViews.Snapshot snapshot, Instant asOf) {
+    long clarificationMs =
+        actor.role() == Account.Role.REQUESTER
+            ? 0
+            : store.clarificationMillis(snapshot.id(), snapshot.stopAt(asOf));
+    return snapshot.detail(actor, asOf, read(snapshot.detailsJson()), clarificationMs);
   }
 
   private Instant now() {

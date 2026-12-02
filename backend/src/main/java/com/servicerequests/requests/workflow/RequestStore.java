@@ -1,5 +1,7 @@
 package com.servicerequests.requests.workflow;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.servicerequests.auth.access.Account;
 import com.servicerequests.web.ApiProblem;
 import java.sql.ResultSet;
@@ -8,6 +10,7 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -28,9 +31,15 @@ class RequestStore {
       SELECT r.*, p.name AS project_name, s.name AS service_name, s.code AS service_code,
           s.department_name, s.email AS department_email, u.display_name AS author_name,
           u.email AS author_email, assigned.display_name AS assignee_name,
-          assigned.email AS assignee_email
+          assigned.email AS assignee_email,
+          (SELECT c.start_at FROM clarification_intervals c
+           WHERE c.request_id = r.id AND c.end_at IS NULL) AS clarification_started_at,
+          (SELECT max(e.occurred_at) FROM request_events e
+           WHERE r.status = 'IN_PROGRESS' AND e.request_id = r.id AND e.type = 'RETURNED') AS returned_at,
+          result.result_text, result.submitted_at
       """
-          + FROM_REQUESTS;
+          + FROM_REQUESTS
+          + "LEFT JOIN result_revisions result ON result.id = r.result_id ";
   private static final String VISIBLE_EVENTS =
       """
       FROM request_events e JOIN users a ON a.id = e.actor_id
@@ -38,16 +47,19 @@ class RequestStore {
       """;
 
   private final JdbcClient jdbc;
+  private final ObjectMapper json;
 
-  RequestStore(JdbcClient jdbc) {
+  RequestStore(JdbcClient jdbc, ObjectMapper json) {
     this.jdbc = jdbc;
+    this.json = json;
   }
 
   boolean reserve(Account actor, String operation, UUID key, Receipt proposed) {
     return jdbc.sql(
                 """
-        INSERT INTO idempotency_records (actor_id, operation, key, fingerprint, request_id, event_id)
-        VALUES (:actor, :operation, :key, :fingerprint, :request, :event)
+        INSERT INTO idempotency_records
+            (actor_id, operation, key, fingerprint, request_id, event_id, entity_id)
+        VALUES (:actor, :operation, :key, :fingerprint, :request, :event, :entity)
         ON CONFLICT (actor_id, operation, key) DO NOTHING
         """)
             .param("actor", actor.id())
@@ -56,6 +68,7 @@ class RequestStore {
             .param("fingerprint", proposed.fingerprint())
             .param("request", proposed.requestId())
             .param("event", proposed.eventId())
+            .param("entity", proposed.entityId())
             .update()
         == 1;
   }
@@ -63,7 +76,7 @@ class RequestStore {
   Receipt receipt(Account actor, String operation, UUID key) {
     return jdbc.sql(
             """
-        SELECT request_id, event_id, fingerprint
+        SELECT request_id, event_id, fingerprint, entity_id
         FROM idempotency_records WHERE actor_id = :actor AND operation = :operation AND key = :key
         """)
         .param("actor", actor.id())
@@ -144,12 +157,24 @@ class RequestStore {
       Instant now,
       String details,
       UUID correlationId) {
+    event(actor, receipt, type, now, details, correlationId, null, null);
+  }
+
+  void event(
+      Account actor,
+      Receipt receipt,
+      String type,
+      Instant now,
+      String details,
+      UUID correlationId,
+      UUID clarificationId,
+      UUID resultId) {
     jdbc.sql(
             """
         INSERT INTO request_events (id, request_id, actor_id, type, visibility, occurred_at,
-            details, correlation_id)
+            details, correlation_id, clarification_id, result_id)
         VALUES (:id, :request, :actor, :type, 'PUBLIC', :created,
-            CAST(:details AS jsonb), :correlation)
+            CAST(:details AS jsonb), :correlation, :clarification, :result)
         """)
         .param("id", receipt.eventId())
         .param("request", receipt.requestId())
@@ -158,6 +183,82 @@ class RequestStore {
         .param("created", databaseTime(now))
         .param("details", details)
         .param("correlation", correlationId)
+        .param("clarification", clarificationId)
+        .param("result", resultId)
+        .update();
+  }
+
+  void openClarification(UUID requestId, UUID id, UUID actorId, Instant now) {
+    jdbc.sql(
+            """
+        INSERT INTO clarification_intervals (request_id, id, asked_by, start_at)
+        VALUES (:request, :id, :actor, :now)
+        """)
+        .param("request", requestId)
+        .param("id", id)
+        .param("actor", actorId)
+        .param("now", databaseTime(now))
+        .update();
+  }
+
+  UUID answerClarification(UUID requestId, UUID actorId, Instant now) {
+    return jdbc.sql(
+            """
+        UPDATE clarification_intervals SET answered_by = :actor, end_at = :now
+        WHERE request_id = :request AND end_at IS NULL RETURNING id
+        """)
+        .param("request", requestId)
+        .param("actor", actorId)
+        .param("now", databaseTime(now))
+        .query(UUID.class)
+        .single();
+  }
+
+  long clarificationMillis(UUID requestId, Instant stopAt) {
+    return jdbc.sql(
+            """
+        SELECT coalesce(sum(extract(epoch FROM (coalesce(end_at, :stopAt) - start_at)) * 1000), 0)
+        FROM clarification_intervals WHERE request_id = :request
+        """)
+        .param("request", requestId)
+        .param("stopAt", databaseTime(stopAt))
+        .query(Long.class)
+        .single();
+  }
+
+  int submitResult(UUID requestId, UUID id, UUID actorId, Instant now, String text) {
+    return jdbc.sql(
+            """
+        INSERT INTO result_revisions
+            (request_id, id, submitted_by, submitted_at, result_text, revision_number)
+        SELECT :request, :id, :actor, :now, :text, coalesce(max(revision_number), 0) + 1
+        FROM result_revisions WHERE request_id = :request
+        RETURNING revision_number
+        """)
+        .param("request", requestId)
+        .param("id", id)
+        .param("actor", actorId)
+        .param("now", databaseTime(now))
+        .param("text", text)
+        .query(Integer.class)
+        .single();
+  }
+
+  void transition(UUID requestId, String status, UUID resultId, RequestViews.Outcome outcome) {
+    jdbc.sql(
+            """
+        UPDATE requests SET status = :status, result_id = :result, version = version + 1,
+            terminal_at = :terminalAt, terminal_effective_due_at = :effectiveDueAt,
+            terminal_due_kind = :dueKind, terminal_late = :late
+        WHERE id = :id
+        """)
+        .param("status", status)
+        .param("result", resultId)
+        .param("terminalAt", outcome == null ? null : databaseTime(outcome.at()))
+        .param("effectiveDueAt", outcome == null ? null : databaseTime(outcome.effectiveDueAt()))
+        .param("dueKind", outcome == null ? null : outcome.dueKind())
+        .param("late", outcome == null ? null : outcome.late())
+        .param("id", requestId)
         .update();
   }
 
@@ -190,6 +291,7 @@ class RequestStore {
     filter(where, params, "s.code", "serviceCode", query.service());
     filter(where, params, "r.status", "status", query.status());
     if (query.openLate() != null) {
+      where.append(" AND r.terminal_at IS NULL");
       where.append(
           query.openLate()
               ? " AND r.requested_due_at < :asOf"
@@ -223,26 +325,30 @@ class RequestStore {
     var items =
         jdbc.sql(
                 """
-        SELECT e.id, e.type, e.occurred_at, a.display_name, e.details ->> 'status' AS status,
-            e.details ->> 'previousAssigneeName' AS previous_assignee_name,
-            e.details ->> 'newAssigneeName' AS new_assignee_name
+        SELECT e.id, e.type, e.occurred_at, a.display_name, e.details
         """
                     + VISIBLE_EVENTS
                     + " ORDER BY e.occurred_at, e.sequence_no LIMIT :limit OFFSET :offset")
             .param("request", id)
             .param("limit", query.size())
             .param("offset", query.offset())
-            .query(RequestStore::visibleEvent)
+            .query(this::mapEvent)
             .list();
     return new RequestViews.Page<>(items, query.page(), query.size(), total);
   }
 
   boolean visibleEvent(Receipt receipt) {
     return jdbc.sql(
-            "SELECT true FROM request_events WHERE request_id = :request "
-                + "AND id = :event AND visibility = 'PUBLIC'")
+            """
+        SELECT true FROM request_events WHERE request_id = :request
+        AND id = :event AND visibility = 'PUBLIC'
+        AND (CAST(:entity AS uuid) IS NULL
+            OR (type = 'CLARIFICATION_ASKED' AND clarification_id = :entity)
+            OR (type = 'RESULT_SUBMITTED' AND result_id = :entity))
+        """)
         .param("request", receipt.requestId())
         .param("event", receipt.eventId())
+        .param("entity", receipt.entityId())
         .query(Boolean.class)
         .optional()
         .isPresent();
@@ -279,6 +385,8 @@ class RequestStore {
 
   private static RequestViews.Snapshot snapshot(ResultSet row, int index) throws SQLException {
     UUID assigneeId = row.getObject("assignee_id", UUID.class);
+    UUID resultId = row.getObject("result_id", UUID.class);
+    Instant terminalAt = instant(row, "terminal_at");
     return new RequestViews.Snapshot(
         row.getObject("id", UUID.class),
         new RequestViews.Project(
@@ -297,19 +405,42 @@ class RequestStore {
         assigneeId == null
             ? null
             : new RequestViews.Contact(
-                row.getString("assignee_name"), row.getString("assignee_email")));
+                row.getString("assignee_name"), row.getString("assignee_email")),
+        resultId == null
+            ? null
+            : new RequestViews.Revision(
+                resultId,
+                row.getString("result_text"),
+                CreateRequest.timestamp(instant(row, "submitted_at"))),
+        instant(row, "clarification_started_at"),
+        instant(row, "returned_at"),
+        terminalAt == null
+            ? null
+            : new RequestViews.Outcome(
+                terminalAt,
+                instant(row, "terminal_effective_due_at"),
+                row.getString("terminal_due_kind"),
+                row.getBoolean("terminal_late")));
   }
 
-  private static RequestViews.Event visibleEvent(ResultSet row, int index) throws SQLException {
+  private RequestViews.Event mapEvent(ResultSet row, int index) throws SQLException {
     String type = row.getString("type");
-    Map<String, String> details = new LinkedHashMap<>();
-    switch (type) {
-      case "CREATED" -> details.put("status", row.getString("status"));
-      case "ASSIGNED", "REASSIGNED" -> {
-        details.put("previousAssigneeName", row.getString("previous_assignee_name"));
-        details.put("newAssigneeName", row.getString("new_assignee_name"));
-      }
-      default -> throw new IllegalStateException("Unknown public event " + type);
+    var fields =
+        switch (type) {
+          case "CREATED" -> List.of("status");
+          case "ASSIGNED", "REASSIGNED" -> List.of("previousAssigneeName", "newAssigneeName");
+          case "CLARIFICATION_ASKED", "CLARIFICATION_ANSWERED" -> List.of("intervalId", "text");
+          case "RESULT_SUBMITTED" -> List.of("resultId", "revisionNumber", "text");
+          case "RETURNED" -> List.of("resultId", "reason");
+          case "ACCEPTED" -> List.of("resultId", "effectiveDueAt", "dueKind", "terminalLate");
+          default -> throw new IllegalStateException("Unknown public event " + type);
+        };
+    var details = json.createObjectNode();
+    try {
+      var audit = json.readTree(row.getString("details"));
+      for (String field : fields) details.set(field, audit.get(field));
+    } catch (JsonProcessingException failure) {
+      throw new IllegalStateException("Could not decode the request event", failure);
     }
     return new RequestViews.Event(
         row.getObject("id", UUID.class),
@@ -320,12 +451,13 @@ class RequestStore {
   }
 
   private static Instant instant(ResultSet row, String column) throws SQLException {
-    return row.getObject(column, OffsetDateTime.class).toInstant();
+    var time = row.getObject(column, OffsetDateTime.class);
+    return time == null ? null : time.toInstant();
   }
 
   private static OffsetDateTime databaseTime(Instant instant) {
     return instant.atOffset(ZoneOffset.UTC);
   }
 
-  record Receipt(UUID requestId, UUID eventId, String fingerprint) {}
+  record Receipt(UUID requestId, UUID eventId, String fingerprint, UUID entityId) {}
 }

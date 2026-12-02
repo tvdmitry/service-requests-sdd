@@ -46,6 +46,14 @@ public final class ApiProblem extends RuntimeException {
         null);
   }
 
+  public static ApiProblem staleTarget() {
+    return new ApiProblem(
+        HttpStatus.CONFLICT,
+        "STALE_TARGET",
+        "Выбранная ревизия результата уже не актуальна.",
+        null);
+  }
+
   public static ApiProblem validation(Map<String, String> fields) {
     return new ApiProblem(
         HttpStatus.UNPROCESSABLE_ENTITY,

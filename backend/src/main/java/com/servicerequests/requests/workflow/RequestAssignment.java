@@ -14,37 +14,28 @@ record RequestAssignment(UUID assigneeId, int expectedVersion) {
       throw ApiProblem.validation("body", "Ожидается объект команды.");
     }
     var errors = new LinkedHashMap<String, String>();
-    body.fieldNames()
-        .forEachRemaining(
-            name -> {
-              if (!FIELDS.contains(name)) errors.put(name, "Неизвестное поле.");
-            });
-    String target = body.path("assigneeId").textValue();
-    UUID assignee = null;
-    if (target == null || target.isEmpty()) {
-      errors.put("assigneeId", "Выберите исполнителя.");
-    } else {
-      assignee = CreateRequest.parseId(target);
-    }
-    var version = body.path("expectedVersion");
-    if (!version.isIntegralNumber() || !version.canConvertToInt() || version.intValue() < 1) {
-      errors.put("expectedVersion", "Укажите положительную целую версию.");
-    }
+    var fields = new CreateRequest.Fields(body, "", errors);
+    fields.closed(FIELDS);
+    UUID assignee = fields.id("assigneeId", "Выберите исполнителя.");
+    int version = fields.version();
     if (!errors.isEmpty()) throw ApiProblem.validation(errors);
-    return new RequestAssignment(assignee, version.intValue());
+    return new RequestAssignment(assignee, version);
   }
 
   enum Action {
-    ASSIGN("assign", "NEW", "ASSIGNED"),
-    REASSIGN("reassign", "IN_PROGRESS", "REASSIGNED");
+    ASSIGN("assign", Set.of("NEW"), "ASSIGNED"),
+    REASSIGN(
+        "reassign",
+        Set.of("IN_PROGRESS", "WAITING_CLARIFICATION", "WAITING_ACCEPTANCE"),
+        "REASSIGNED");
 
     final String code;
-    final String fromStatus;
+    final Set<String> fromStatuses;
     final String eventType;
 
-    Action(String code, String fromStatus, String eventType) {
+    Action(String code, Set<String> fromStatuses, String eventType) {
       this.code = code;
-      this.fromStatus = fromStatus;
+      this.fromStatuses = fromStatuses;
       this.eventType = eventType;
     }
 

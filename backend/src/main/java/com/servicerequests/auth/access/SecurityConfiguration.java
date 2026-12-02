@@ -91,7 +91,12 @@ class SecurityConfiguration {
                     .requestMatchers(
                         HttpMethod.POST,
                         "/api/requests/{id}/actions/assign",
-                        "/api/requests/{id}/actions/reassign")
+                        "/api/requests/{id}/actions/reassign",
+                        "/api/requests/{id}/actions/ask",
+                        "/api/requests/{id}/actions/answer",
+                        "/api/requests/{id}/actions/submit_result",
+                        "/api/requests/{id}/actions/accept",
+                        "/api/requests/{id}/actions/return")
                     .authenticated()
                     .requestMatchers(
                         HttpMethod.GET,
