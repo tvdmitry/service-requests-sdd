@@ -16,6 +16,9 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - uses: docker/setup-compose-action@54042514f505b273907334ae2b9cdbb9a0213c1a # v2.4.0
+        with:
+          version: v5.7.0 # Passes local cache paths to Bake as filesystem entitlements.
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
         with:
           driver-opts: default-load=true
@@ -23,6 +26,11 @@ jobs:
         with:
           path: ${{ runner.temp }}/service-requests-build-cache
           key: compose-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Dockerfile', 'backend/pom.xml', 'frontend/package-lock.json') }}
-      - run: python3 tools/dev.py verify
+      - name: Run verification
+        shell: bash
+        run: |
+          # Bake checks the nearest existing parent of each cache path.
+          mkdir -p "$COMPOSE_BUILD_CACHE"/{app,frontend,backend}
+          python3 tools/dev.py verify
         env:
           COMPOSE_BUILD_CACHE: ${{ runner.temp }}/service-requests-build-cache
