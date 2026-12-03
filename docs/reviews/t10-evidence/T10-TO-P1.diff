@@ -1,0 +1,14 @@
+--- a/README.md
++++ b/README.md
+@@ -84 +84 @@
+-- При обратном ходе системного времени сервера приёмка может завершиться ошибкой с откатом или записаться с временем раньше передачи результата. [Воспроизведение и последствия](docs/reviews/14-pre-t10-debt.md#риск-обратного-хода-системных-часов)
++- Если часы сервера отстают от уже сохранённого события заявки, новая команда может временно вернуть `503 CLOCK_ROLLBACK`. Данные сохраняются без изменений, форма позволяет повторить ту же отправку позже. Защита действует при записи в существующую заявку. [Правило и ограничения](docs/decisions/t10-clock-rollback.md)
+--- a/frontend/src/pages/requests/AssignmentForm.tsx
++++ b/frontend/src/pages/requests/AssignmentForm.tsx
+@@ -168 +168,5 @@
+-      } else if (failure instanceof ApiError && failure.status === 403) {
++      } else if (
++        failure instanceof ApiError &&
++        (failure.status === 403 ||
++          (failure.status === 503 && failure.code === "CLOCK_ROLLBACK"))
++      ) {

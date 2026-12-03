@@ -120,13 +120,13 @@ class RequestWorkflow {
     if (currentActor.role() != Account.Role.SERVICE_MANAGER) {
       throw new AccessDeniedException("Only a service manager can assign a request");
     }
-    var asOf = now();
     if (request.version() != input.expectedVersion()) throw ApiProblem.staleVersion();
     if (!action.fromStatuses.contains(request.status())) throw ApiProblem.notAllowedState();
     if (input.assigneeId().equals(request.assigneeId())) {
       throw ApiProblem.validation("assigneeId", "Выберите другого исполнителя.");
     }
     var assignee = assignees.requireForAssignment(currentActor.serviceId(), input.assigneeId());
+    var asOf = checkedWriteTime(request, false);
 
     var audit = new LinkedHashMap<String, Object>();
     audit.put("previousAssigneeId", request.assigneeId());
@@ -167,12 +167,12 @@ class RequestWorkflow {
     var currentActor = current(actor);
     var request = store.detail(currentActor, requestId);
     if (!action.allows(currentActor.role())) throw new AccessDeniedException("Action forbidden");
-    var asOf = now();
     if (request.version() != input.expectedVersion()) throw ApiProblem.staleVersion();
     if (!action.allows(request)) throw ApiProblem.notAllowedState();
     if (input.resultId() != null && !input.resultId().equals(request.result().id())) {
       throw ApiProblem.staleTarget();
     }
+    var asOf = checkedWriteTime(request, false);
 
     var audit = new LinkedHashMap<String, Object>();
     audit.put("previousStatus", request.status());
@@ -254,16 +254,23 @@ class RequestWorkflow {
     var currentActor = current(actor);
     var request = store.detail(currentActor, requestId);
     if (action.role != currentActor.role()) throw new AccessDeniedException("Action forbidden");
-    var asOf = now();
     if (request.version() != input.expectedVersion()) throw ApiProblem.staleVersion();
     if (!RequestDeadline.allowedState(request.status())) throw ApiProblem.notAllowedState();
     var proposal = request.proposal();
-    if (action.isDecision()) {
+    boolean decision = action.isDecision();
+    if (decision) {
       if (proposal == null || !proposal.id().equals(input.proposalId())) {
         throw ApiProblem.staleProposal();
       }
-      if (proposal.statusAt(asOf) == Status.EXPIRED) throw ApiProblem.proposalExpired();
+      if (proposal.status() == Status.EXPIRED) throw ApiProblem.proposalExpired();
       if (proposal.status() != Status.PENDING) throw ApiProblem.staleProposal();
+    } else if (action == RequestDeadline.Action.CONFIRM_REQUESTED_DUE
+        && request.initialPromisedDueAt() != null) {
+      throw ApiProblem.notAllowedState();
+    }
+    var asOf = checkedWriteTime(request, false);
+    if (decision) {
+      if (proposal.statusAt(asOf) == Status.EXPIRED) throw ApiProblem.proposalExpired();
     } else if (!action.available(request, asOf)) {
       throw ApiProblem.notAllowedState();
     }
@@ -357,8 +364,8 @@ class RequestWorkflow {
     var request = store.detail(currentActor, requestId);
     if (!input.allowedFor(currentActor.role()))
       throw new AccessDeniedException("Comment forbidden");
-    var asOf = now();
     if (request.outcome() != null) throw ApiProblem.notAllowedState();
+    var asOf = checkedWriteTime(request, "INTERNAL".equals(input.visibility()));
 
     store.comment(
         currentActor,
@@ -443,6 +450,16 @@ class RequestWorkflow {
 
   private Instant now() {
     return clock.instant().truncatedTo(ChronoUnit.MILLIS);
+  }
+
+  // Called with the request row locked. Public writes must not disclose internal discussion.
+  private Instant checkedWriteTime(RequestViews.Snapshot request, boolean includeInternal) {
+    var at = now();
+    if (at.isBefore(request.createdAt())
+        || store.hasEventAfter(request.id(), at, includeInternal)) {
+      throw ApiProblem.clockRollback();
+    }
+    return at;
   }
 
   private String serialize(Object value) {

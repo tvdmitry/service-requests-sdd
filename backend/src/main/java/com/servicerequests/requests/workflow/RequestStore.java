@@ -365,6 +365,22 @@ class RequestStore {
         .orElseThrow(ApiProblem::notFound);
   }
 
+  boolean hasEventAfter(UUID requestId, Instant at, boolean includeInternal) {
+    return jdbc.sql(
+            """
+            SELECT EXISTS (
+              SELECT 1 FROM request_events
+              WHERE request_id = :request AND occurred_at > :at
+                AND (:includeInternal OR visibility = 'PUBLIC')
+            )
+            """)
+        .param("request", requestId)
+        .param("at", databaseTime(at))
+        .param("includeInternal", includeInternal)
+        .query(Boolean.class)
+        .single();
+  }
+
   RequestViews.Snapshot detail(Account actor, UUID id) {
     var params = new LinkedHashMap<String, Object>();
     String scope = scope(actor, params);

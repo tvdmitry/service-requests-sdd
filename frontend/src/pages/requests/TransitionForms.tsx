@@ -353,7 +353,10 @@ export function TransitionForms({
           } else setError(failure.message);
           return;
         }
-        if (failure.status === 403) {
+        if (
+          failure.status === 403 ||
+          (failure.status === 503 && failure.code === "CLOCK_ROLLBACK")
+        ) {
           setError(failure.message);
           return;
         }

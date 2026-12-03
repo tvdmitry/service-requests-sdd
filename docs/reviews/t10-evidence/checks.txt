@@ -1,0 +1,110 @@
+T10 · S01-R3 · выдержки журналов 02.12.2026
+Base 5345b2f32b0429e51b71135e56896e97fa093b4c
+
+py -B tools/dev.py verify · Базовая чистая копия · exit 1
+> npm run format:check && npm run lint && npm run typecheck && npm test && npm run build
+> service-requests-frontend@0.1.0 format:check
+> service-requests-frontend@0.1.0 lint
+> service-requests-frontend@0.1.0 typecheck
+ Test Files  2 passed (2)
+      Tests  19 passed (19)
+> service-requests-frontend@0.1.0 build
+> vite build
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 4.009 s -- in com.servicerequests.ApiErrorContractTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.113 s -- in com.servicerequests.requests.workflow.RequestTimingTest
+[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 15.94 s -- in com.servicerequests.FoundationIT
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 11.52 s -- in com.servicerequests.RequestOverviewIT
+[INFO] Tests run: 12, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 7.056 s -- in com.servicerequests.AuthCatalogIT
+[INFO] Tests run: 38, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 38.99 s -- in com.servicerequests.RequestCreationIT
+[INFO] Tests run: 56, Failures: 0, Errors: 0, Skipped: 0
+[INFO] BUILD SUCCESS
+Running 23 tests using 5 workers
+  1) e2e/lifecycle.spec.ts:743:1 › recovers a committed acceptance after reload and repeat sign-in ─
+  1 failed
+  22 passed (52.4s)
+db-1   | 2026-12-02 19:13:48.593 UTC [84] ERROR:  new row for relation "requests" violates check constraint "requests_terminal_check"
+Command failed with exit code 1
+
+py -B tools/dev.py verify · Первая попытка на исправлении · exit 2
+> npm run format:check && npm run lint && npm run typecheck && npm test && npm run build
+> service-requests-frontend@0.1.0 format:check
+> service-requests-frontend@0.1.0 lint
+> service-requests-frontend@0.1.0 typecheck
+e2e/assignment.spec.ts(280,9): error TS2322: Type 'string | undefined' is not assignable to type 'string'.
+Command failed with exit code 2
+
+py -B tools/dev.py verify · Повтор на итоговых исходниках · exit 0
+> npm run format:check && npm run lint && npm run typecheck && npm test && npm run build
+> service-requests-frontend@0.1.0 format:check
+> service-requests-frontend@0.1.0 lint
+> service-requests-frontend@0.1.0 typecheck
+ Test Files  2 passed (2)
+      Tests  19 passed (19)
+> service-requests-frontend@0.1.0 build
+> vite build
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 4.362 s -- in com.servicerequests.ApiErrorContractTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.149 s -- in com.servicerequests.requests.workflow.RequestTimingTest
+[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 14.71 s -- in com.servicerequests.FoundationIT
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 14.68 s -- in com.servicerequests.RequestOverviewIT
+[INFO] Tests run: 12, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 7.168 s -- in com.servicerequests.AuthCatalogIT
+[INFO] Tests run: 38, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 39.03 s -- in com.servicerequests.RequestCreationIT
+[INFO] Tests run: 56, Failures: 0, Errors: 0, Skipped: 0
+[INFO] BUILD SUCCESS
+Running 24 tests using 5 workers
+  24 passed (53.0s)
+Smoke passed: SPA, readiness, Flyway, repeat seed, durable workflow records and mutation replay
+
+assignment-red · exit 1
+Running 1 test using 1 worker
+  1) e2e/assignment.spec.ts:252:1 › explains a denied assignment and refreshes the current role ────
+    > 292 |   await expect(page.getByText("Режим чтения", { exact: true })).toBeVisible();
+  1 failed
+    e2e/assignment.spec.ts:252:1 › explains a denied assignment and refreshes the current role ─────
+
+assignment-green · exit 0
+Running 1 test using 1 worker
+  1 passed (3.9s)
+
+README · py -B tools/dev.py up, seed, down · exit 0
+docker compose -f compose.yaml up --build --wait --wait-timeout 150 db app
+ Volume service-requests-t10-readme-2f28eb61_postgres-data Created
+ Volume service-requests-t10-readme-2f28eb61_postgres-data Created
+docker compose -f compose.yaml up --wait --wait-timeout 150 db
+docker compose -f compose.yaml run --build --no-deps --rm -T app --spring.profiles.active=demo,demo-seed --spring.main.web-application-type=none
+docker compose -f compose.yaml down
+service-requests-t10-readme-2f28eb61_postgres-data
+127.0.0.1:32798
+200 {"status":"UP"}
+
+Доступы и синтетическая карточка после 24 часов
+demo-login requester REQUESTER PASS
+demo-login requester.other REQUESTER PASS
+demo-login executor.it EXECUTOR PASS
+demo-login executor.it.second EXECUTOR PASS
+demo-login executor.transport EXECUTOR PASS
+demo-login manager.it SERVICE_MANAGER PASS
+demo-login manager.transport SERVICE_MANAGER PASS
+demo-login org.manager ORG_MANAGER PASS
+before boundary WAITING_ACCEPTANCE False 3 40bbd15a-b103-4f32-aef8-0217c9aef06f
+BEGIN
+UPDATE 1
+UPDATE 1
+UPDATE 3
+COMMIT
+after boundary WAITING_ACCEPTANCE True True None 3 ['CREATED', 'ASSIGNED', 'RESULT_SUBMITTED']
+
+ui.log · Playwright CLI · exit 0
+### Result
+[{"label":"login","viewport":320,"content":320,"overflowing":[]},{"label":"IT create","viewport":320,"content":320,"overflowing":[]},{"label":"IT create","viewport":390,"content":390,"overflowing":[]},{"label":"IT create","viewport":768,"content":768,"overflowing":[]},{"label":"IT create","viewport":1440,"content":1440,"overflowing":[]},{"label":"Transport create","viewport":320,"content":320,"overflowing":[]},{"keyboard":"PASS","invalid":{"active":"request-projectId","invalid":"true","described":"request-projectId-error","error":"Выберите проект."}},{"label":"Overview","viewport":320,"content":320,"overflowing":[]},{"label":"Overview","viewport":390,"content":390,"overflowing":[]},{"label":"Overview","viewport":768,"content":768,"overflowing":[]},{"label":"Overview","viewport":1440,"content":1440,"overflowing":[]}]
+
+aged-ui.log · Playwright CLI · exit 0
+### Result
+{"cardFacts":"PASS","openLateAfter24h":"PASS","explicitAcceptance":"PASS","viewportWidths":[[320,320],[390,390],[768,768],[1440,1440]]}
+
+py -B tools/benchmark.py evaluate --output docs/reviews/t09-evidence/run-05 · exit 0
+{"verdict": "PASS", "operations": {"list": {"attempts": 1407, "sharePct": 50.01777461784572, "attemptsPerSecond": 7.816666666666666, "httpErrorPct": 0.0, "badContent": 0, "errorCauses": {}, "p50Ms": 16.506, "p95Ms": 35.381, "p99Ms": 47.729}, "detail": {"attempts": 851, "sharePct": 30.25239957340917, "attemptsPerSecond": 4.727777777777778, "httpErrorPct": 0.0, "badContent": 0, "errorCauses": {}, "p50Ms": 5.615, "p95Ms": 9.862, "p99Ms": 14.524}, "overview": {"attempts": 274, "sharePct": 9.740490579452542, "attemptsPerSecond": 1.5222222222222221, "httpErrorPct": 0.0, "badContent": 0, "errorCauses": {}, "p50Ms": 37.29, "p95Ms": 56.917, "p99Ms": 73.161}, "write": {"attempts": 281, "sharePct": 9.98933522929257, "attemptsPerSecond": 1.5611111111111111, "httpErrorPct": 0.0, "badContent": 0, "errorCauses": {}, "p50Ms": 12.781, "p95Ms": 19.94, "p99Ms": 26.749}}, "writesAudited": 380}
+
+py -B tools/benchmark.py evaluate --output docs/reviews/t09-evidence/run-06 · exit 0
+{"verdict": "PASS", "operations": {"list": {"attempts": 1406, "sharePct": 50.0355871886121, "attemptsPerSecond": 7.811111111111111, "httpErrorPct": 0.0, "badContent": 0, "errorCauses": {}, "p50Ms": 17.602, "p95Ms": 36.259, "p99Ms": 48.543}, "detail": {"attempts": 849, "sharePct": 30.2135231316726, "attemptsPerSecond": 4.716666666666667, "httpErrorPct": 0.0, "badContent": 0, "errorCauses": {}, "p50Ms": 5.927, "p95Ms": 10.182, "p99Ms": 14.597}, "overview": {"attempts": 273, "sharePct": 9.715302491103202, "attemptsPerSecond": 1.5166666666666666, "httpErrorPct": 0.0, "badContent": 0, "errorCauses": {}, "p50Ms": 37.65, "p95Ms": 61.432, "p99Ms": 90.51}, "write": {"attempts": 282, "sharePct": 10.0355871886121, "attemptsPerSecond": 1.5666666666666667, "httpErrorPct": 0.0, "badContent": 0, "errorCauses": {}, "p50Ms": 13.041, "p95Ms": 22.059, "p99Ms": 28.236}}, "writesAudited": 380}

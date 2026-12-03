@@ -1,0 +1,147 @@
+--- a/backend/src/main/java/com/servicerequests/requests/workflow/RequestWorkflow.java
++++ b/backend/src/main/java/com/servicerequests/requests/workflow/RequestWorkflow.java
+@@ -261,2 +261,9 @@
+-    if (decision && (proposal == null || !proposal.id().equals(input.proposalId()))) {
+-      throw ApiProblem.staleProposal();
++    if (decision) {
++      if (proposal == null || !proposal.id().equals(input.proposalId())) {
++        throw ApiProblem.staleProposal();
++      }
++      if (proposal.status() == Status.EXPIRED) throw ApiProblem.proposalExpired();
++      if (proposal.status() != Status.PENDING) throw ApiProblem.staleProposal();
++    } else if (action == RequestDeadline.Action.CONFIRM_REQUESTED_DUE
++        && request.initialPromisedDueAt() != null) {
++      throw ApiProblem.notAllowedState();
+@@ -267 +273,0 @@
+-      if (proposal.status() != Status.PENDING) throw ApiProblem.staleProposal();
+--- a/backend/src/test/java/com/servicerequests/RequestCreationIT.java
++++ b/backend/src/test/java/com/servicerequests/RequestCreationIT.java
+@@ -1556,0 +1557,128 @@
++  }
++
++  @ParameterizedTest
++  @ValueSource(strings = {"reject_due", "approve_due", "confirm_requested_due"})
++  void t10p2ChecksCommittedDeadlineStateBeforeTheClock(String command) {
++    var author = signIn("requester");
++    var manager = signIn("manager.it");
++    var id = assignedIt(author, manager);
++    var proposed =
++        transition(manager, id, "propose_due", dueProposal(2, "2026-12-02T16:00:00.000Z"));
++    var proposalId = proposed.path("entityId").asText();
++    advance(1, ChronoUnit.HOURS);
++    transition(author, id, "approve_due", Map.of("expectedVersion", 3, "proposalId", proposalId));
++    var before = storedWorkflow(id);
++    advance(-1, ChronoUnit.MILLIS);
++
++    boolean confirmation = "confirm_requested_due".equals(command);
++    var input =
++        confirmation
++            ? Map.<String, Object>of("expectedVersion", 4)
++            : Map.<String, Object>of("expectedVersion", 4, "proposalId", proposalId);
++    assertError(
++        action(confirmation ? manager : author, id, command, UUID.randomUUID(), input),
++        HttpStatus.CONFLICT,
++        confirmation ? "NOT_ALLOWED_STATE" : "STALE_TARGET");
++    assertThat(storedWorkflow(id)).isEqualTo(before);
++  }
++
++  @Test
++  void t10p2PrioritizesStoredExpiryAndPreservesDeadlineRetryAndReplay() {
++    var author = signIn("requester");
++    var manager = signIn("manager.it");
++    var other = signIn("requester.other");
++    var id = assignedIt(author, manager);
++    var expiresAt = "2026-12-02T13:00:00.000Z";
++    var first = transition(manager, id, "propose_due", dueProposal(2, expiresAt));
++    var proposalId = first.path("entityId").asText();
++    BUSINESS_TIME.set(Instant.parse(expiresAt));
++    var confirmKey = UUID.randomUUID();
++    var confirm = Map.<String, Object>of("expectedVersion", 3);
++    var confirmed = action(manager, id, "confirm_requested_due", confirmKey, confirm);
++    assertThat(confirmed.getStatusCode()).isEqualTo(HttpStatus.OK);
++    assertThat(proposalStatus(proposalId)).isEqualTo("EXPIRED");
++    var before = storedWorkflow(id);
++    var history = dueHistory(author, id);
++    advance(-1, ChronoUnit.MILLIS);
++
++    var decision = Map.<String, Object>of("expectedVersion", 4, "proposalId", proposalId);
++    assertError(
++        action(other, id, "reject_due", UUID.randomUUID(), decision),
++        HttpStatus.NOT_FOUND,
++        "NOT_FOUND");
++    assertError(
++        action(manager, id, "reject_due", UUID.randomUUID(), decision),
++        HttpStatus.FORBIDDEN,
++        "FORBIDDEN");
++    assertError(
++        action(
++            author,
++            id,
++            "reject_due",
++            UUID.randomUUID(),
++            Map.of("expectedVersion", 3, "proposalId", proposalId)),
++        HttpStatus.CONFLICT,
++        "STALE_VERSION");
++    assertError(
++        action(
++            author,
++            id,
++            "reject_due",
++            UUID.randomUUID(),
++            Map.of("expectedVersion", 4, "proposalId", UUID.randomUUID())),
++        HttpStatus.CONFLICT,
++        "STALE_TARGET");
++    assertError(
++        action(author, id, "reject_due", UUID.randomUUID(), decision),
++        HttpStatus.CONFLICT,
++        "PROPOSAL_EXPIRED");
++
++    var retryKey = UUID.randomUUID();
++    var next = dueProposal(4, "2026-12-02T16:00:00.000Z");
++    assertError(
++        action(manager, id, "propose_due", retryKey, next),
++        HttpStatus.SERVICE_UNAVAILABLE,
++        "CLOCK_ROLLBACK");
++    var confirmationReplay = action(manager, id, "confirm_requested_due", confirmKey, confirm);
++    assertThat(confirmationReplay.getStatusCode()).isEqualTo(HttpStatus.OK);
++    assertThat(body(confirmationReplay).path("replayed").asBoolean()).isTrue();
++    assertThat(body(confirmationReplay).path("eventId")).isEqualTo(body(confirmed).path("eventId"));
++    assertError(
++        action(manager, id, "confirm_requested_due", confirmKey, Map.of("expectedVersion", 4)),
++        HttpStatus.CONFLICT,
++        "IDEMPOTENCY_CONFLICT");
++    assertThat(storedWorkflow(id)).isEqualTo(before);
++    assertThat(dueHistory(author, id)).isEqualTo(history);
++
++    advance(1, ChronoUnit.MILLIS);
++    var created = action(manager, id, "propose_due", retryKey, next);
++    assertThat(created.getStatusCode()).isEqualTo(HttpStatus.OK);
++    assertThat(body(created).path("replayed").asBoolean()).isFalse();
++    assertThat(body(created).at("/request/version").asInt()).isEqualTo(5);
++    var after = storedWorkflow(id);
++    var replay = action(manager, id, "propose_due", retryKey, next);
++    assertThat(replay.getStatusCode()).isEqualTo(HttpStatus.OK);
++    assertThat(body(replay).path("replayed").asBoolean()).isTrue();
++    assertThat(body(replay).path("eventId")).isEqualTo(body(created).path("eventId"));
++    assertThat(body(replay).path("entityId")).isEqualTo(body(created).path("entityId"));
++    assertThat(dueHistory(author, id)).hasSize(history.size() + 1);
++    assertThat(storedWorkflow(id)).isEqualTo(after);
++  }
++
++  private String storedWorkflow(String id) {
++    return jdbc.queryForObject(
++        """
++        WITH target AS (SELECT CAST(? AS uuid) AS id)
++        SELECT jsonb_build_array(
++          (SELECT to_jsonb(r) FROM requests r WHERE r.id = target.id),
++          (SELECT jsonb_agg(e ORDER BY e.id) FROM request_events e WHERE e.request_id = target.id),
++          (SELECT jsonb_agg(r ORDER BY r.id) FROM result_revisions r WHERE r.request_id = target.id),
++          (SELECT jsonb_agg(c ORDER BY c.id) FROM clarification_intervals c WHERE c.request_id = target.id),
++          (SELECT jsonb_agg(d ORDER BY d.id) FROM deadline_proposals d WHERE d.request_id = target.id),
++          (SELECT jsonb_agg(c ORDER BY c.id) FROM comments c WHERE c.request_id = target.id),
++          (SELECT jsonb_agg(i ORDER BY i.actor_id, i.operation, i.key)
++            FROM idempotency_records i WHERE i.request_id = target.id)
++        )::text FROM target
++        """,
++        String.class,
++        UUID.fromString(id));

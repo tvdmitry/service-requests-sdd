@@ -10,13 +10,17 @@ const firstExecutor = "00000000-0000-4000-8000-000000000003";
 const secondExecutor = "00000000-0000-4000-8000-000000000008";
 const password = "Demo-T02-2026!";
 
-async function createRequest(api: APIRequestContext): Promise<string> {
+async function loginApi(api: APIRequestContext, username: string) {
   const anonymous = await (await api.get("/api/auth/csrf")).json();
   const login = await api.post("/api/auth/login", {
     headers: { "X-CSRF-Token": anonymous.token },
-    data: { username: "requester", password },
+    data: { username, password },
   });
   expect(login.ok()).toBe(true);
+}
+
+async function createRequest(api: APIRequestContext): Promise<string> {
+  await loginApi(api, "requester");
   const csrf = await (await api.get("/api/auth/csrf")).json();
   const created = await api.post("/api/requests", {
     headers: { "X-CSRF-Token": csrf.token, "Idempotency-Key": randomUUID() },
@@ -243,4 +247,53 @@ test("shows loading, failure and an empty catalog before the manager can retry",
   await candidate.selectOption({ label: "Второй ИТ-исполнитель" });
   await expect(candidate).toHaveValue(secondExecutor);
   await expect(assign).toBeEnabled();
+});
+
+test("explains a denied assignment and refreshes the current role", async ({
+  page,
+  request,
+}) => {
+  const id = await createRequest(request);
+  const path = `/api/requests/${id}`;
+  await loginApi(request, "org.manager");
+  await page.goto(`/requests/${id}`);
+  await signIn(page, "manager.it");
+  const assignee = page.getByLabel("Исполнитель", { exact: true });
+  await assignee.selectOption(firstExecutor);
+  const manager = await (await page.request.get("/api/me")).json();
+  const director = await (await request.get("/api/me")).json();
+  const csrf = await (await request.get("/api/auth/csrf")).json();
+
+  // The account changes role while the form is open. The refusal and card
+  // projection come from the API using the director's permissions.
+  let deniedMessage = "";
+  await page.route("**/api/me", (route) =>
+    route.fulfill({ json: { ...manager, role: director.role } }),
+  );
+  await page.route(`**${path}`, async (route) =>
+    route.fulfill({ response: await request.get(path) }),
+  );
+  await page.route(`**${path}/actions/assign`, async (route) => {
+    const key = route.request().headers()["idempotency-key"];
+    if (!key) throw new Error("Missing assignment idempotency key");
+    const denied = await request.post(`${path}/actions/assign`, {
+      headers: {
+        "X-CSRF-Token": csrf.token,
+        "Idempotency-Key": key,
+      },
+      data: route.request().postDataJSON(),
+    });
+    expect(denied.status()).toBe(403);
+    const error = await denied.json();
+    expect(error.code).toBe("FORBIDDEN");
+    deniedMessage = error.message;
+    await route.fulfill({ response: denied });
+  });
+
+  await page.getByRole("button", { name: "Назначить исполнителя" }).click();
+  await expect(page.getByText("Режим чтения", { exact: true })).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveText(deniedMessage);
+  await expect(assignee).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Выйти" })).toBeVisible();
+  expect((await (await request.get(path)).json()).version).toBe(1);
 });

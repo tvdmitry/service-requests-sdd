@@ -4,7 +4,11 @@ import { ApiError } from "../../shared/api/http";
 import type { Account } from "../../shared/api/session";
 
 export function useRequestSession() {
-  return useOutletContext<{ account: Account; onSessionEnded: () => void }>();
+  return useOutletContext<{
+    account: Account;
+    onSessionEnded: () => void;
+    onVerifySession: (notice: string) => void;
+  }>();
 }
 
 export function useRequestResource<T>(

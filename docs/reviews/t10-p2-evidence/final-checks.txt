@@ -1,0 +1,30 @@
+T10 final acceptance evidence, 2026-12-03
+
+py -B tools/dev.py verify
+Process exit: 0
+Private original product-test log SHA-256: 31adf7dd70c30de1807cfeccfd7e35eb64ddbd97bbbb71c070c9517435cb3767
+Tests  19 passed (19)
+[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0
+[INFO] Tests run: 64, Failures: 0, Errors: 0, Skipped: 0
+[INFO] BUILD SUCCESS
+Running 25 tests using 5 workers
+25 passed (53.2s)
+Smoke passed: SPA, readiness, Flyway, repeat seed, durable workflow records and mutation replay
+
+py -B <temp>/t10-final-http-02-9bf4316a.py
+Process exit: 0
+Private original product-test log SHA-256: 5ba38f79e3459130183a5bbbc35819b7f336106aaaaf9cab0c28fb92a31c9734
+PostgreSQL: 17.9
+Acceptance before recovery: 503 body/header, authorization/version/target precedence, unchanged seven tables including key, exact result replay and conflict: PASS
+Acceptance after recovery: same body/key, one effect and one receipt, repeat same ID: PASS
+reject_due, normal: 409 STALE_TARGET; rollback: 409 STALE_TARGET
+confirm_requested_due, normal: 409 NOT_ALLOWED_STATE; rollback: 409 NOT_ALLOWED_STATE
+Deadline: stored state and authorization/version/target precedence, eligible 503, replay, unchanged seven tables including key: PASS
+Deadline after recovery: same body/key, one effect and one receipt: PASS
+Deadline after app/DB recreation: previous IDs, current projection, history and all seven PostgreSQL tables preserved: PASS
+
+AC14 re-evaluation at closure
+py -B tools/benchmark.py evaluate --output docs/reviews/t10-p1-evidence/load-01
+Process exit: 0; PASS; steady attempts: 2808; write p95 ms: 25.52; unexpected errors: 0.0%; audited writes: 380
+py -B tools/benchmark.py evaluate --output docs/reviews/t10-p1-evidence/load-02
+Process exit: 0; PASS; steady attempts: 2809; write p95 ms: 22.442; unexpected errors: 0.0%; audited writes: 380

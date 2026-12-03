@@ -740,6 +740,73 @@ test("completes IT clarification, reassignment, return and explicit acceptance",
   await expect(button(page, "Вернуть на доработку")).toHaveCount(0);
 });
 
+test("keeps a rollback response retry bound to the author and the same return command", async ({
+  page,
+  request,
+}) => {
+  const id = await createRequest(request);
+  const path = `/api/requests/${id}`;
+  await loginApi(request, "manager.it");
+  const csrf = await (await request.get("/api/auth/csrf")).json();
+  for (const [action, data] of [
+    ["assign", { expectedVersion: 1, assigneeId: firstExecutor }],
+    ["submit_result", { expectedVersion: 2, text: "Доступ восстановлен." }],
+  ] as const) {
+    const response = await request.post(`${path}/actions/${action}`, {
+      headers: { "X-CSRF-Token": csrf.token, "Idempotency-Key": randomUUID() },
+      data,
+    });
+    expect(response.status()).toBe(200);
+  }
+  await page.goto(`/requests/${id}`);
+  await signIn(page, "requester");
+  const reason = page.getByLabel("Причина возврата");
+  const text = "Нужна инструкция по проверке доступа.";
+  await reason.fill(text);
+  const endpoint = `**${path}/actions/return`;
+  const message = "Операция временно недоступна. Повторите отправку позже.";
+  let original: { key: string | undefined; body: unknown } | undefined;
+  await page.route(endpoint, async (route) => {
+    original = {
+      key: route.request().headers()["idempotency-key"],
+      body: route.request().postDataJSON(),
+    };
+    await route.fulfill({
+      status: 503,
+      json: { code: "CLOCK_ROLLBACK", message, correlationId: randomUUID() },
+    });
+  });
+  await button(page, "Вернуть на доработку").click();
+  await expect(page.getByRole("alert")).toHaveText(message);
+  expect(original?.key).toBeDefined();
+  await expect(reason).toHaveValue(text);
+  await expect(reason).not.toBeEditable();
+  await page.unroute(endpoint);
+  await page.reload();
+  const retry = button(page, "Повторить отправку");
+  await expect(retry).toBeEnabled();
+  await switchTo(page, "org.manager");
+  await expect(page.getByText("Режим чтения", { exact: true })).toBeVisible();
+  await expect(retry).toHaveCount(0);
+  await expect(reason).toHaveCount(0);
+  await switchTo(page, "requester");
+  await expect(reason).toHaveValue(text);
+  const next = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === `${path}/actions/return` &&
+      response.request().method() === "POST",
+  );
+  await retry.click();
+  const repeated = await next;
+  expect(repeated.status()).toBe(200);
+  expect(repeated.request().headers()["idempotency-key"]).toBe(original?.key);
+  expect(repeated.request().postDataJSON()).toEqual(original?.body);
+  await expect(retry).toHaveCount(0);
+  const history = page.getByRole("region", { name: "История заявки" });
+  await expect(history.getByRole("listitem")).toHaveCount(4);
+  await expect(history.getByText(text, { exact: false })).toBeVisible();
+});
+
 test("recovers a committed acceptance after reload and repeat sign-in", async ({
   page,
   request,

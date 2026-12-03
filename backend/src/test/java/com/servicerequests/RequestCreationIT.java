@@ -1390,6 +1390,300 @@ class RequestCreationIT {
     assertThat(history.at("/items/9/details/terminalLate").asBoolean()).isTrue();
   }
 
+  @ParameterizedTest
+  @ValueSource(longs = {-3_600_001, -1})
+  void t10RejectsAcceptanceBeforeTheSubmittedResultWithoutConsumingTheKey(long offsetMillis) {
+    var author = signIn("requester");
+    var manager = signIn("manager.it");
+    var executor = signIn("executor.it");
+    var other = signIn("requester.other");
+    String id = assignedIt(author, manager);
+    String path = REQUESTS + "/" + id;
+    Instant submittedAt = Instant.parse(NOW).plus(1, ChronoUnit.HOURS);
+    BUSINESS_TIME.set(submittedAt.plusNanos(900_000));
+    var submitKey = UUID.randomUUID();
+    var submit = Map.<String, Object>of("expectedVersion", 2, "text", "Решение");
+    var sent = body(action(executor, id, "submit_result", submitKey, submit));
+    var accept =
+        Map.<String, Object>of("expectedVersion", 3, "resultId", sent.path("entityId").asText());
+    var acceptKey = UUID.randomUUID();
+    var before = createRecordCounts();
+    var history = body(get(path + "/history", author));
+    var stored = requestRow(id);
+    BUSINESS_TIME.set(submittedAt.plusMillis(offsetMillis).plusNanos(999_999));
+
+    assertError(
+        action(author, id, "accept", acceptKey, accept),
+        HttpStatus.SERVICE_UNAVAILABLE,
+        "CLOCK_ROLLBACK");
+    assertThat(requestRow(id)).isEqualTo(stored);
+    assertThat(body(get(path + "/history", author))).isEqualTo(history);
+    assertThat(createRecordCounts()).isEqualTo(before);
+    assertThat(count("SELECT count(*) FROM idempotency_records WHERE key = ?", acceptKey)).isZero();
+    assertError(action(other, id, "accept", acceptKey, accept), HttpStatus.NOT_FOUND, "NOT_FOUND");
+    var replayedSubmission = action(executor, id, "submit_result", submitKey, submit);
+    assertThat(replayedSubmission.getStatusCode()).isEqualTo(HttpStatus.OK);
+    assertThat(body(replayedSubmission).path("replayed").asBoolean()).isTrue();
+    assertThat(body(replayedSubmission).path("eventId")).isEqualTo(sent.path("eventId"));
+
+    BUSINESS_TIME.set(submittedAt.plusNanos(100_000));
+    var accepted = action(author, id, "accept", acceptKey, accept);
+    assertThat(accepted.getStatusCode()).isEqualTo(HttpStatus.OK);
+    assertThat(body(accepted).at("/request/version").asInt()).isEqualTo(4);
+    assertThat(body(accepted).at("/request/terminalAt"))
+        .isEqualTo(sent.at("/request/result/submittedAt"));
+    var events = body(get(path + "/history", author)).path("items");
+    assertThat(events).hasSize(4);
+    assertThat(events.get(2).path("type").asText()).isEqualTo("RESULT_SUBMITTED");
+    assertThat(events.get(3).path("type").asText()).isEqualTo("ACCEPTED");
+
+    BUSINESS_TIME.set(submittedAt.minusMillis(1));
+    var replay = action(author, id, "accept", acceptKey, accept);
+    assertThat(replay.getStatusCode()).isEqualTo(HttpStatus.OK);
+    assertThat(body(replay).path("replayed").asBoolean()).isTrue();
+    assertThat(body(replay).path("eventId")).isEqualTo(body(accepted).path("eventId"));
+    assertThat(body(get(path + "/history", author)).path("items")).isEqualTo(events);
+    assertThat(createRecordCounts())
+        .isEqualTo(List.of(before.get(0), before.get(1) + 1, before.get(2) + 1));
+  }
+
+  @Test
+  void t10PreservesCommentVisibilityAndGuardsOtherCommands() {
+    var author = signIn("requester");
+    var manager = signIn("manager.it");
+    var executor = signIn("executor.it");
+    String id = assignedIt(author, manager);
+    advance(2, ChronoUnit.HOURS);
+    var internal = Map.<String, Object>of("text", "Внутреннее", "visibility", "INTERNAL");
+    var internalKey = UUID.randomUUID();
+    assertThat(comment(executor, id, internalKey, internal).getStatusCode())
+        .isEqualTo(HttpStatus.CREATED);
+    advance(-1, ChronoUnit.HOURS);
+    assertError(
+        comment(manager, id, UUID.randomUUID(), internal),
+        HttpStatus.SERVICE_UNAVAILABLE,
+        "CLOCK_ROLLBACK");
+    var publicText = Map.<String, Object>of("text", "Публичное", "visibility", "PUBLIC");
+    assertThat(comment(author, id, UUID.randomUUID(), publicText).getStatusCode())
+        .isEqualTo(HttpStatus.CREATED);
+    advance(-1, ChronoUnit.MILLIS);
+    assertError(
+        action(manager, id, "reassign", UUID.randomUUID(), assignment(SECOND_IT_EXECUTOR, 1)),
+        HttpStatus.CONFLICT,
+        "STALE_VERSION");
+    assertError(
+        action(manager, id, "reassign", UUID.randomUUID(), assignment(SECOND_IT_EXECUTOR, 2)),
+        HttpStatus.SERVICE_UNAVAILABLE,
+        "CLOCK_ROLLBACK");
+    var offered = dueProposal(2, "2026-12-02T16:00:00.000Z");
+    assertError(
+        action(manager, id, "propose_due", UUID.randomUUID(), offered),
+        HttpStatus.SERVICE_UNAVAILABLE,
+        "CLOCK_ROLLBACK");
+    var key = UUID.randomUUID();
+    advance(1, ChronoUnit.MILLIS);
+    assertThat(
+            action(manager, id, "reassign", key, assignment(SECOND_IT_EXECUTOR, 2)).getStatusCode())
+        .isEqualTo(HttpStatus.OK);
+    advance(-1, ChronoUnit.MILLIS);
+    assertError(
+        action(manager, id, "reassign", key, assignment(IT_EXECUTOR, 2)),
+        HttpStatus.CONFLICT,
+        "IDEMPOTENCY_CONFLICT");
+    assertError(
+        action(manager, UUID.randomUUID().toString(), "reassign", key, assignment(IT_EXECUTOR, 2)),
+        HttpStatus.NOT_FOUND,
+        "NOT_FOUND");
+    assertError(comment(executor, id, internalKey, internal), HttpStatus.NOT_FOUND, "NOT_FOUND");
+  }
+
+  @Test
+  void t10ChecksTheTimeAgainstTheEventCommittedWhileWaitingForTheRequestLock() throws Exception {
+    var author = signIn("requester");
+    var manager = signIn("manager.it");
+    String id = assignedIt(author, manager);
+    jdbc.execute(
+        """
+        CREATE FUNCTION wait_for_clock_test() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            PERFORM pg_advisory_xact_lock(4324);
+            RETURN NEW;
+        END;
+        $$;
+        CREATE TRIGGER wait_for_clock_test BEFORE INSERT ON request_events
+        FOR EACH ROW WHEN (NEW.type = 'COMMENT_ADDED') EXECUTE FUNCTION wait_for_clock_test();
+        """);
+    var key = UUID.randomUUID();
+    var input = Map.<String, Object>of("expectedVersion", 2, "text", "Готово");
+    try (var pool = Executors.newFixedThreadPool(2);
+        var barrier = dataSource.getConnection();
+        var statement = barrier.createStatement()) {
+      barrier.setAutoCommit(false);
+      statement.execute("SELECT pg_advisory_xact_lock(4324)");
+      try {
+        advance(1, ChronoUnit.HOURS);
+        var first =
+            pool.submit(
+                () ->
+                    comment(
+                        author,
+                        id,
+                        UUID.randomUUID(),
+                        Map.of("text", "Публичное", "visibility", "PUBLIC")));
+        awaitWait("advisory");
+        var second = pool.submit(() -> action(manager, id, "submit_result", key, input));
+        awaitWait("transactionid");
+        advance(-1, ChronoUnit.MILLIS);
+        barrier.commit();
+        assertThat(first.get(10, TimeUnit.SECONDS).getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        assertError(
+            second.get(10, TimeUnit.SECONDS), HttpStatus.SERVICE_UNAVAILABLE, "CLOCK_ROLLBACK");
+      } finally {
+        barrier.rollback();
+      }
+    } finally {
+      jdbc.execute(
+          "DROP TRIGGER wait_for_clock_test ON request_events; DROP FUNCTION wait_for_clock_test()");
+    }
+    assertThat(count("SELECT count(*) FROM idempotency_records WHERE key = ?", key)).isZero();
+    advance(1, ChronoUnit.MILLIS);
+    assertThat(action(manager, id, "submit_result", key, input).getStatusCode())
+        .isEqualTo(HttpStatus.OK);
+  }
+
+  private String requestRow(String id) {
+    return jdbc.queryForObject(
+        "SELECT to_jsonb(r)::text FROM requests r WHERE id = ?", String.class, UUID.fromString(id));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"reject_due", "approve_due", "confirm_requested_due"})
+  void t10p2ChecksCommittedDeadlineStateBeforeTheClock(String command) {
+    var author = signIn("requester");
+    var manager = signIn("manager.it");
+    var id = assignedIt(author, manager);
+    var proposed =
+        transition(manager, id, "propose_due", dueProposal(2, "2026-12-02T16:00:00.000Z"));
+    var proposalId = proposed.path("entityId").asText();
+    advance(1, ChronoUnit.HOURS);
+    transition(author, id, "approve_due", Map.of("expectedVersion", 3, "proposalId", proposalId));
+    var before = storedWorkflow(id);
+    advance(-1, ChronoUnit.MILLIS);
+
+    boolean confirmation = "confirm_requested_due".equals(command);
+    var input =
+        confirmation
+            ? Map.<String, Object>of("expectedVersion", 4)
+            : Map.<String, Object>of("expectedVersion", 4, "proposalId", proposalId);
+    assertError(
+        action(confirmation ? manager : author, id, command, UUID.randomUUID(), input),
+        HttpStatus.CONFLICT,
+        confirmation ? "NOT_ALLOWED_STATE" : "STALE_TARGET");
+    assertThat(storedWorkflow(id)).isEqualTo(before);
+  }
+
+  @Test
+  void t10p2PrioritizesStoredExpiryAndPreservesDeadlineRetryAndReplay() {
+    var author = signIn("requester");
+    var manager = signIn("manager.it");
+    var other = signIn("requester.other");
+    var id = assignedIt(author, manager);
+    var expiresAt = "2026-12-02T13:00:00.000Z";
+    var first = transition(manager, id, "propose_due", dueProposal(2, expiresAt));
+    var proposalId = first.path("entityId").asText();
+    BUSINESS_TIME.set(Instant.parse(expiresAt));
+    var confirmKey = UUID.randomUUID();
+    var confirm = Map.<String, Object>of("expectedVersion", 3);
+    var confirmed = action(manager, id, "confirm_requested_due", confirmKey, confirm);
+    assertThat(confirmed.getStatusCode()).isEqualTo(HttpStatus.OK);
+    assertThat(proposalStatus(proposalId)).isEqualTo("EXPIRED");
+    var before = storedWorkflow(id);
+    var history = dueHistory(author, id);
+    advance(-1, ChronoUnit.MILLIS);
+
+    var decision = Map.<String, Object>of("expectedVersion", 4, "proposalId", proposalId);
+    assertError(
+        action(other, id, "reject_due", UUID.randomUUID(), decision),
+        HttpStatus.NOT_FOUND,
+        "NOT_FOUND");
+    assertError(
+        action(manager, id, "reject_due", UUID.randomUUID(), decision),
+        HttpStatus.FORBIDDEN,
+        "FORBIDDEN");
+    assertError(
+        action(
+            author,
+            id,
+            "reject_due",
+            UUID.randomUUID(),
+            Map.of("expectedVersion", 3, "proposalId", proposalId)),
+        HttpStatus.CONFLICT,
+        "STALE_VERSION");
+    assertError(
+        action(
+            author,
+            id,
+            "reject_due",
+            UUID.randomUUID(),
+            Map.of("expectedVersion", 4, "proposalId", UUID.randomUUID())),
+        HttpStatus.CONFLICT,
+        "STALE_TARGET");
+    assertError(
+        action(author, id, "reject_due", UUID.randomUUID(), decision),
+        HttpStatus.CONFLICT,
+        "PROPOSAL_EXPIRED");
+
+    var retryKey = UUID.randomUUID();
+    var next = dueProposal(4, "2026-12-02T16:00:00.000Z");
+    assertError(
+        action(manager, id, "propose_due", retryKey, next),
+        HttpStatus.SERVICE_UNAVAILABLE,
+        "CLOCK_ROLLBACK");
+    var confirmationReplay = action(manager, id, "confirm_requested_due", confirmKey, confirm);
+    assertThat(confirmationReplay.getStatusCode()).isEqualTo(HttpStatus.OK);
+    assertThat(body(confirmationReplay).path("replayed").asBoolean()).isTrue();
+    assertThat(body(confirmationReplay).path("eventId")).isEqualTo(body(confirmed).path("eventId"));
+    assertError(
+        action(manager, id, "confirm_requested_due", confirmKey, Map.of("expectedVersion", 4)),
+        HttpStatus.CONFLICT,
+        "IDEMPOTENCY_CONFLICT");
+    assertThat(storedWorkflow(id)).isEqualTo(before);
+    assertThat(dueHistory(author, id)).isEqualTo(history);
+
+    advance(1, ChronoUnit.MILLIS);
+    var created = action(manager, id, "propose_due", retryKey, next);
+    assertThat(created.getStatusCode()).isEqualTo(HttpStatus.OK);
+    assertThat(body(created).path("replayed").asBoolean()).isFalse();
+    assertThat(body(created).at("/request/version").asInt()).isEqualTo(5);
+    var after = storedWorkflow(id);
+    var replay = action(manager, id, "propose_due", retryKey, next);
+    assertThat(replay.getStatusCode()).isEqualTo(HttpStatus.OK);
+    assertThat(body(replay).path("replayed").asBoolean()).isTrue();
+    assertThat(body(replay).path("eventId")).isEqualTo(body(created).path("eventId"));
+    assertThat(body(replay).path("entityId")).isEqualTo(body(created).path("entityId"));
+    assertThat(dueHistory(author, id)).hasSize(history.size() + 1);
+    assertThat(storedWorkflow(id)).isEqualTo(after);
+  }
+
+  private String storedWorkflow(String id) {
+    return jdbc.queryForObject(
+        """
+        WITH target AS (SELECT CAST(? AS uuid) AS id)
+        SELECT jsonb_build_array(
+          (SELECT to_jsonb(r) FROM requests r WHERE r.id = target.id),
+          (SELECT jsonb_agg(e ORDER BY e.id) FROM request_events e WHERE e.request_id = target.id),
+          (SELECT jsonb_agg(r ORDER BY r.id) FROM result_revisions r WHERE r.request_id = target.id),
+          (SELECT jsonb_agg(c ORDER BY c.id) FROM clarification_intervals c WHERE c.request_id = target.id),
+          (SELECT jsonb_agg(d ORDER BY d.id) FROM deadline_proposals d WHERE d.request_id = target.id),
+          (SELECT jsonb_agg(c ORDER BY c.id) FROM comments c WHERE c.request_id = target.id),
+          (SELECT jsonb_agg(i ORDER BY i.actor_id, i.operation, i.key)
+            FROM idempotency_records i WHERE i.request_id = target.id)
+        )::text FROM target
+        """,
+        String.class,
+        UUID.fromString(id));
+  }
+
   @Test
   void t05AcceptAndReturnSerializeInBothOrdersAndAcceptanceAtDeadlineIsOnTime() throws Exception {
     var author = signIn("requester");

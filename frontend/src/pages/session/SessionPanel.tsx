@@ -47,27 +47,32 @@ export function SessionPanel() {
     [cancelVerification],
   );
 
-  const verifySession = useCallback(() => {
-    cancelVerification();
-    const request = new AbortController();
-    verification.current = request;
-    setVerified(false);
-    setError("");
-    const signal = AbortSignal.any([
-      request.signal,
-      AbortSignal.timeout(10_000),
-    ]);
-    void sessionApi.me(signal).then(
-      (me) => {
-        if (!request.signal.aborted) confirmSession(me);
-      },
-      (failure: unknown) => {
-        if (request.signal.aborted) return;
-        if (unauthorized(failure)) confirmSession(null);
-        else setError(errorMessage(failure));
-      },
-    );
-  }, [cancelVerification, confirmSession]);
+  const verifySession = useCallback(
+    (notice = "") => {
+      cancelVerification();
+      const request = new AbortController();
+      verification.current = request;
+      setVerified(false);
+      setError("");
+      const signal = AbortSignal.any([
+        request.signal,
+        AbortSignal.timeout(10_000),
+      ]);
+      void sessionApi.me(signal).then(
+        (me) => {
+          if (request.signal.aborted) return;
+          confirmSession(me);
+          setError(notice);
+        },
+        (failure: unknown) => {
+          if (request.signal.aborted) return;
+          if (unauthorized(failure)) confirmSession(null);
+          else setError(errorMessage(failure));
+        },
+      );
+    },
+    [cancelVerification, confirmSession],
+  );
 
   useEffect(() => {
     const changes = new BroadcastChannel("service-requests:session");
@@ -88,7 +93,7 @@ export function SessionPanel() {
       if (event.persisted) resume();
     };
     // The signal invalidates the view. Only the server can confirm the account.
-    const sessionChanged = () => flushSync(verifySession);
+    const sessionChanged = () => flushSync(() => verifySession());
     changes.addEventListener("message", sessionChanged);
     window.addEventListener("blur", suspend);
     window.addEventListener("focus", resume);
@@ -148,7 +153,7 @@ export function SessionPanel() {
       {error && <p role="alert">{error}</p>}
       {!verified &&
         (error ? (
-          <button type="button" onClick={verifySession}>
+          <button type="button" onClick={() => verifySession()}>
             Повторить проверку сеанса
           </button>
         ) : (
@@ -214,7 +219,11 @@ export function SessionPanel() {
             )}
           <Outlet
             key={`${account.id}:${account.role}`}
-            context={{ account, onSessionEnded: sessionEnded }}
+            context={{
+              account,
+              onSessionEnded: sessionEnded,
+              onVerifySession: verifySession,
+            }}
           />
         </div>
       )}

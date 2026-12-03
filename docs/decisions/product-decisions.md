@@ -65,3 +65,7 @@
 | [plan.md](../drafts/plan.md) | `fdbd5d61c2e675b8a7d5745926627b2ad03aea2a4c3e881743e9be49ce5e767a` |
 | [verification.md](../drafts/verification.md) | `166489500f590f5e62bae215c4641ba7acf5a183b918d320bf283a1f88508a49` |
 | [tasks.md](../drafts/tasks.md) | `7188e456542bd34114d34d6fd9374f54e133c6a0d864404d4f53f7f6b30d695d` |
+
+## Уточнение T10-P1 от 03.12.2026
+
+**`accepted-by-candidate` · рабочий чат.** При нарушении обязательной хронологии новая команда отклоняется с `503 CLOCK_ROLLBACK` и полным откатом. Уточнение добавляет строку в контракт ошибок и доказательства для AC04, AC11 и AC12 поверх утверждённого снимка S01-R3. [Правило, контракт и критерии](t10-clock-rollback.md)

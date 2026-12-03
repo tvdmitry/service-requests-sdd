@@ -1,0 +1,160 @@
+T10-P1 · S01-R3 · 03.12.2026
+
+PostgreSQL RED · exit 1
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 5.117 s -- in com.servicerequests.ApiErrorContractTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.062 s -- in com.servicerequests.requests.workflow.RequestTimingTest
+[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0
+[ERROR] Tests run: 4, Failures: 4, Errors: 0, Skipped: 0, Time elapsed: 22.75 s <<< FAILURE! -- in com.servicerequests.RequestCreationIT
+expected: 503 SERVICE_UNAVAILABLE
+ but was: 500 INTERNAL_SERVER_ERROR
+expected: 503 SERVICE_UNAVAILABLE
+ but was: 200 OK
+expected: 503 SERVICE_UNAVAILABLE
+ but was: 200 OK
+expected: 503 SERVICE_UNAVAILABLE
+ but was: 201 CREATED
+expected: 503 SERVICE_UNAVAILABLE
+ but was: 200 OK
+expected: 503 SERVICE_UNAVAILABLE
+ but was: 201 CREATED
+expected: 503 SERVICE_UNAVAILABLE
+ but was: 500 INTERNAL_SERVER_ERROR
+expected: 503 SERVICE_UNAVAILABLE
+ but was: 200 OK
+[ERROR] Tests run: 4, Failures: 4, Errors: 0, Skipped: 0
+[INFO] BUILD FAILURE
+
+PostgreSQL GREEN · exit 0
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 4.899 s -- in com.servicerequests.ApiErrorContractTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.142 s -- in com.servicerequests.requests.workflow.RequestTimingTest
+[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 17.68 s -- in com.servicerequests.RequestCreationIT
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0
+[INFO] BUILD SUCCESS
+
+Chromium RED · exit 1
+  1) e2e/lifecycle.spec.ts:743:1 › keeps a rollback response retry bound to the author and the same return command
+    Error: expect(locator).toHaveText(expected) failed
+    Expected: "Операция временно недоступна. Повторите отправку позже."
+    Received: "Результат отправки неизвестен. Повторите отправку с сохранёнными данными."
+  1 failed
+
+Chromium, первая попытка после изменения · exit 1
+#24 10.52 [INFO] BUILD SUCCESS
+  1) e2e/lifecycle.spec.ts:743:1 › keeps a rollback response retry bound to the author and the same return command
+    Error: expect(locator).toBeDisabled() failed
+    Expected: disabled
+    Received: enabled
+  1 failed
+
+Chromium GREEN · exit 0
+#24 15.40 [INFO] BUILD SUCCESS
+  1 passed (13.0s)
+
+Полный verify, первый запуск · exit 1
+> npm run format:check && npm run lint && npm run typecheck && npm test && npm run build
+> service-requests-frontend@0.1.0 format:check
+> service-requests-frontend@0.1.0 lint
+> service-requests-frontend@0.1.0 typecheck
+ Test Files  2 passed (2)
+      Tests  19 passed (19)
+> service-requests-frontend@0.1.0 build
+> vite build
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 9.044 s -- in com.servicerequests.ApiErrorContractTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.231 s -- in com.servicerequests.requests.workflow.RequestTimingTest
+[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 29.79 s -- in com.servicerequests.FoundationIT
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 26.70 s -- in com.servicerequests.RequestOverviewIT
+[INFO] Tests run: 12, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 15.85 s -- in com.servicerequests.AuthCatalogIT
+[INFO] Tests run: 42, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 77.82 s -- in com.servicerequests.RequestCreationIT
+[INFO] Tests run: 60, Failures: 0, Errors: 0, Skipped: 0
+[INFO] BUILD SUCCESS
+Running 25 tests using 5 workers
+  1) e2e/lifecycle.spec.ts:459:1 › shows the author that late transport refusal closed a pending deadline proposal
+    Error: expect(locator).toBeVisible() failed
+    Expected: visible
+  1 failed
+  24 passed (1.1m)
+Command failed with exit code 1
+
+Полный verify, второй запуск · exit 1
+> npm run format:check && npm run lint && npm run typecheck && npm test && npm run build
+> service-requests-frontend@0.1.0 format:check
+> service-requests-frontend@0.1.0 lint
+> service-requests-frontend@0.1.0 typecheck
+ Test Files  2 passed (2)
+      Tests  19 passed (19)
+> service-requests-frontend@0.1.0 build
+> vite build
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 8.094 s -- in com.servicerequests.ApiErrorContractTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.146 s -- in com.servicerequests.requests.workflow.RequestTimingTest
+[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 23.85 s -- in com.servicerequests.FoundationIT
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 23.40 s -- in com.servicerequests.RequestOverviewIT
+[INFO] Tests run: 12, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 14.70 s -- in com.servicerequests.AuthCatalogIT
+[INFO] Tests run: 42, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 79.06 s -- in com.servicerequests.RequestCreationIT
+[INFO] Tests run: 60, Failures: 0, Errors: 0, Skipped: 0
+[INFO] BUILD SUCCESS
+Running 25 tests using 5 workers
+  1) e2e/assignment.spec.ts:53:1 › assigns from the service queue and transfers the card and full history
+    Error: expect(locator).toBeVisible() failed
+    Expected: visible
+  2) e2e/lifecycle.spec.ts:71:1 › opens full read-only discussion from all overview views ──────────
+    Expected: 201
+    Received: 503
+  3) e2e/lifecycle.spec.ts:891:1 › accepts confirmed transport details only after refreshing a stale version
+  3 failed
+  22 passed (1.1m)
+Command failed with exit code 1
+
+Полный verify, третий запуск · exit 1
+> npm run format:check && npm run lint && npm run typecheck && npm test && npm run build
+> service-requests-frontend@0.1.0 format:check
+> service-requests-frontend@0.1.0 lint
+> service-requests-frontend@0.1.0 typecheck
+ Test Files  2 passed (2)
+      Tests  19 passed (19)
+> service-requests-frontend@0.1.0 build
+> vite build
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 4.786 s -- in com.servicerequests.ApiErrorContractTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.082 s -- in com.servicerequests.requests.workflow.RequestTimingTest
+[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 10.85 s -- in com.servicerequests.FoundationIT
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 12.79 s -- in com.servicerequests.RequestOverviewIT
+[INFO] Tests run: 12, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 7.007 s -- in com.servicerequests.AuthCatalogIT
+[INFO] Tests run: 42, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 34.86 s -- in com.servicerequests.RequestCreationIT
+[INFO] Tests run: 60, Failures: 0, Errors: 0, Skipped: 0
+[INFO] BUILD SUCCESS
+Running 25 tests using 5 workers
+  1) e2e/assignment.spec.ts:53:1 › assigns from the service queue and transfers the card and full history
+    Error: expect(locator).toHaveCount(expected) failed
+    Expected: 3
+    Received: 2
+  2) e2e/lifecycle.spec.ts:636:1 › completes IT clarification, reassignment, return and explicit acceptance
+    Error: expect(locator).toBeVisible() failed
+    Expected: visible
+  2 failed
+  23 passed (51.4s)
+Command failed with exit code 1
+
+Вспомогательный полный прогон с одним Chromium worker · exit 0
+> npm run format:check && npm run lint && npm run typecheck && npm test && npm run build
+> service-requests-frontend@0.1.0 format:check
+> service-requests-frontend@0.1.0 lint
+> service-requests-frontend@0.1.0 typecheck
+ Test Files  2 passed (2)
+      Tests  19 passed (19)
+> service-requests-frontend@0.1.0 build
+> vite build
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 4.127 s -- in com.servicerequests.ApiErrorContractTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.091 s -- in com.servicerequests.requests.workflow.RequestTimingTest
+[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 11.06 s -- in com.servicerequests.FoundationIT
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 12.83 s -- in com.servicerequests.RequestOverviewIT
+[INFO] Tests run: 12, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 6.844 s -- in com.servicerequests.AuthCatalogIT
+[INFO] Tests run: 42, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 32.33 s -- in com.servicerequests.RequestCreationIT
+[INFO] Tests run: 60, Failures: 0, Errors: 0, Skipped: 0
+[INFO] BUILD SUCCESS
+Running 25 tests using 1 worker
+  25 passed (1.1m)
+Smoke passed: SPA, readiness, Flyway, repeat seed, durable workflow records and mutation replay

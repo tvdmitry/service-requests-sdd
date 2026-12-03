@@ -52,7 +52,7 @@ export function AssignmentForm({
   version: number;
   onRefresh: (conflict?: string) => void;
 }) {
-  const { account, onSessionEnded } = useRequestSession();
+  const { account, onSessionEnded, onVerifySession } = useRequestSession();
   const storageKey = `request-assignment:${account.id}:${id}`;
   const { result, reload } = useRequestResource(sessionApi.assignees);
   const [intent, setIntent] = useState(() => {
@@ -142,11 +142,12 @@ export function AssignmentForm({
       onRefresh();
     } catch (failure) {
       if (controller.signal.aborted) return;
-      if (
-        failure instanceof ApiError &&
-        (failure.status === 401 || failure.code === "FORBIDDEN")
-      ) {
+      if (failure instanceof ApiError && failure.status === 401) {
         onSessionEnded();
+      } else if (failure instanceof ApiError && failure.code === "FORBIDDEN") {
+        clearIntent(attempt.key);
+        onVerifySession(failure.message);
+        onRefresh();
       } else if (failure instanceof ApiError && failure.status === 409) {
         clearIntent(attempt.key);
         onRefresh(
@@ -164,7 +165,11 @@ export function AssignmentForm({
         if (failure.fieldErrors.assigneeId)
           setFieldError(failure.fieldErrors.assigneeId);
         else setError(failure.message);
-      } else if (failure instanceof ApiError && failure.status === 403) {
+      } else if (
+        failure instanceof ApiError &&
+        (failure.status === 403 ||
+          (failure.status === 503 && failure.code === "CLOCK_ROLLBACK"))
+      ) {
         setError(failure.message);
       } else {
         setError(

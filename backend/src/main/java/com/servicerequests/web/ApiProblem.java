@@ -64,6 +64,14 @@ public final class ApiProblem extends RuntimeException {
         HttpStatus.CONFLICT, "PROPOSAL_EXPIRED", "Предложение срока истекло.", null);
   }
 
+  public static ApiProblem clockRollback() {
+    return new ApiProblem(
+        HttpStatus.SERVICE_UNAVAILABLE,
+        "CLOCK_ROLLBACK",
+        "Операция временно недоступна. Повторите отправку позже.",
+        null);
+  }
+
   public static ApiProblem validation(Map<String, String> fields) {
     return new ApiProblem(
         HttpStatus.UNPROCESSABLE_ENTITY,
